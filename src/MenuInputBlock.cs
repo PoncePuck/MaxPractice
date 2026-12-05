@@ -1,95 +1,107 @@
-// MenuInputBlock.cs - keep the game's chat closed while the F3 panel is up.
+// MenuInputBlock.cs - make the game treat the F3 panel as one of its own views.
 //
-// MaxPracticeUI takes the cursor when it opens (SuppressPlayerInput sets
-// isMouseRequired, which stops skating input), but the game's chat is not driven by
-// the cursor - it hangs off two InputActions that UIManager subscribes to in Awake:
+// The game's UI is state-driven. Every frame UIManager walks its list of registered
+// UIViews and derives GlobalStateManager.UIState from them:
 //
-//     OnAllChatActionPerformed(InputAction.CallbackContext)
-//     OnTeamChatActionPerformed(InputAction.CallbackContext)
+//     IsMouseRequired    = any view CapturesInput
+//     IsGameInputBlocked = any view BlocksGameInput, or captures input without
+//                          AllowsGameInputWhileCapturing
 //
-// Those fire from the Input System's own update regardless of what is on screen. The
-// game's own views don't have this problem because UIManager knows about them - it
-// walks its `views` list in GetTopmostBlockingInteractingView to decide what may take
-// input. Our panel isn't a UIView and isn't in that list, so as far as UIManager is
-// concerned nothing is open and chat is fair game: press the chat key with the panel
-// up and you get a focused text field on top of it, with keystrokes going to both.
+// and everything else follows from that state: ApplicationManager shows or locks the
+// cursor, PlayerInput stops feeding the skater, and UINavigator refuses to open chat or
+// the scoreboard. Esc is offered to each view in turn (HandleCancel) before it is
+// allowed to open the pause menu.
 //
-// Registering the panel as a real UIView would be the tidier fix, but UIView is a
-// MonoBehaviour the game instantiates and wires to a UIDocument, and joining that list
-// means our panel starts being shown and hidden by ShowPhaseViews/HideAllViews. Two
-// prefixes are the smaller change and they fail closed: if either method is ever
-// renamed we log it and chat behaves exactly as it does today.
+// MaxPracticeUI builds its panel by hand and was never in that list, so it used to
+// fake the same effects from outside: it wrote isMouseRequired through
+// GlobalStateManager.SetUIState, reflected into UIManager.CheckMouseRequirement to hand
+// the mouse back, and Harmony-prefixed UIManager's two chat-open callbacks. None of
+// those hooks exist any more - UIState is a read-only record recomputed from the views
+// every frame, so a value written from outside lasts exactly one frame.
 //
-// Client-only by construction - a dedicated server has no UIManager instance, and
-// MaxPracticeUI is never added there, so MenuOwnsKeyboard is never true.
+// The replacement is this component: a real UIView, registered through
+// UIManager.RegisterView, that owns no visuals at all. It reports itself visible for
+// exactly as long as the panel is open and lets the game draw its own conclusions.
+// The panel's elements stay where MaxPracticeUI puts them; the view's "View" is an
+// empty, unpickable host element, there because a UIView must resolve to something.
+//
+// Client-only by construction - the plugin adds it next to MaxPracticeUI, which is
+// never created on a dedicated server.
 
-using System;
-using System.Reflection;
-using HarmonyLib;
-using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace MaxPractice
 {
-    internal static class MenuInputBlock
+    internal sealed class MenuInputBlock : UIView
     {
-        // The two UIManager callbacks that open chat. Private, hence the string names;
-        // both take a single InputAction.CallbackContext and there are no overloads.
-        private static readonly string[] ChatOpenMethods =
-        {
-            "OnAllChatActionPerformed",
-            "OnTeamChatActionPerformed",
-        };
+        private VisualElement _host;
 
         /// <summary>
-        /// Suppress the chat-open action while the panel owns the keyboard. Returning
-        /// false skips UIManager's original, so no StartInput and no focused text field.
+        /// True once UIManager has attached this view, i.e. once the game is deriving
+        /// cursor and input state from it. MaxPracticeUI falls back to driving the cursor
+        /// itself while this is false.
         /// </summary>
-        public static bool Prefix()
+        internal static bool IsAttached { get; private set; }
+
+        public override void Awake()
         {
-            try { return !MaxPracticeUI.MenuOwnsKeyboard; }
-            catch { return true; }
+            base.Awake();
+
+            // "While visible": the mouse is required, and game input blocked, for as long
+            // as ShouldBeVisible holds.
+            InputCapture = UIInputCapture.WhileVisible;
+            UIManager.RegisterView(this);
+        }
+
+        public override void OnDestroy()
+        {
+            IsAttached = false;
+
+            // Detaches the view, which removes the host element with it.
+            UIManager.UnregisterView(this);
+            _host = null;
+
+            base.OnDestroy();
+        }
+
+        protected override bool ShouldBeVisible => MaxPracticeUI.MenuOwnsKeyboard;
+
+        /// <summary>
+        /// Read straight from the panel rather than from IsVisible, which only catches up
+        /// on UIManager's next Update. UINavigator consults this from the Input System's
+        /// own update when the chat or scoreboard key is pressed, so going through
+        /// IsVisible would leave a one-frame gap right after the panel opens.
+        /// </summary>
+        public override bool BlocksGameInput => MaxPracticeUI.MenuOwnsKeyboard;
+
+        /// <summary>
+        /// Esc with the panel up belongs to the panel. Returning true stops UINavigator
+        /// from also opening the pause menu behind it. The panel does its own closing (or
+        /// cancels a key capture) from MaxPracticeUI.Update, which sees the same key
+        /// press later in this frame - so there is nothing to do here but claim it.
+        /// </summary>
+        protected override bool HandleCancel()
+        {
+            return MaxPracticeUI.MenuOwnsKeyboard;
         }
 
         /// <summary>
-        /// Applied from the plugin rather than by attribute, because a rename in a future
-        /// build would make PatchAll throw and take every other patch in the assembly down
-        /// with it. Same defensive shape as the GameManager tick patch.
+        /// Called on attach, and again whenever the game reloads its UI and hands every
+        /// view a new root.
         /// </summary>
-        public static void Apply(Harmony harmony)
+        protected override VisualElement ResolveView(VisualElement root)
         {
-            if (harmony == null) return;
+            _host?.RemoveFromHierarchy();
 
-            Type uiManager = AccessTools.TypeByName("UIManager");
-            if (uiManager == null)
-            {
-                // Dedicated servers still load the assembly, so this really is unexpected.
-                Debug.LogWarning("[MaxPractice] UIManager not found - chat will stay openable " +
-                                 "while the F3 panel is up.");
-                return;
-            }
+            _host = new VisualElement { name = "MaxPractice_MenuView" };
+            _host.pickingMode = PickingMode.Ignore;
+            _host.style.position = Position.Absolute;
+            _host.style.width = 0;
+            _host.style.height = 0;
+            root.Add(_host);
 
-            var prefix = new HarmonyMethod(typeof(MenuInputBlock), nameof(Prefix));
-
-            foreach (string name in ChatOpenMethods)
-            {
-                try
-                {
-                    MethodInfo target = AccessTools.DeclaredMethod(uiManager, name);
-                    if (target == null)
-                    {
-                        Debug.LogWarning($"[MaxPractice] UIManager.{name} not found - that chat " +
-                                         "key will still open chat over the F3 panel.");
-                        continue;
-                    }
-
-                    harmony.Patch(target, prefix: prefix);
-                    ConfigManager.Log($"Patched UIManager.{name} (chat blocked while the menu is open)");
-                }
-                catch (Exception e)
-                {
-                    Debug.LogError($"[MaxPractice] Failed to patch UIManager.{name}: " + e.Message);
-                }
-            }
+            IsAttached = true;
+            return _host;
         }
     }
 }

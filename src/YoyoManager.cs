@@ -105,9 +105,6 @@ namespace MaxPractice
         // Stick tap detection state per player
         private Dictionary<ulong, StickTapTracker> playerStickTapTrackers = new Dictionary<ulong, StickTapTracker>();
         
-        // Cached reflection field for collision buffer
-        private static FieldInfo bufferField = null;
-        
         // Config shorthand
         private static MaxPractice.ModConfig cfg => ConfigManager.Config;
         
@@ -190,11 +187,6 @@ namespace MaxPractice
                 return;
             }
             Instance = this;
-            
-            if (bufferField == null)
-            {
-                bufferField = typeof(NetworkObjectCollisionRecorder).GetField("buffer", BindingFlags.NonPublic | BindingFlags.Instance);
-            }
         }
         
         void OnDestroy()
@@ -216,7 +208,7 @@ namespace MaxPractice
         
         void Update()
         {
-            var gm = GameManager.Instance;
+            var gm = Game.GameManager;
             if (gm == null || gm.Phase != GamePhase.Warmup)
             {
                 // Only clear if we have data
@@ -375,7 +367,7 @@ namespace MaxPractice
             try
             {
                 // B310: PuckManager is MonoBehaviourSingleton, not NetworkBehaviourSingleton
-        var puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
+        var puckManager = Game.Pucks;
                 if (puckManager == null) return false;
                 
                 var pucks = puckManager.GetPucks(false);
@@ -385,7 +377,7 @@ namespace MaxPractice
                 {
                     if (puck == null) continue;
                     
-                    var collisions = puck.GetPlayerCollisions();
+                    var collisions = Game.GetPlayerCollisions(puck);
                     if (collisions == null || collisions.Count == 0) continue;
                     
                     // Check if this player touched this puck recently
@@ -846,7 +838,7 @@ namespace MaxPractice
             if (puck == null || puck.Rigidbody == null) return;
             if (!MaxPracticePlugin.YoyoPlayers.Contains(steamId)) return;
 
-            var gm = GameManager.Instance;
+            var gm = Game.GameManager;
             if (gm == null || gm.Phase != GamePhase.Warmup) return;
 
             // Already tracking this exact puck for this player — just refresh touch time
@@ -953,7 +945,7 @@ namespace MaxPractice
             if (PracticeHelpers.TryGetMuzzle(steamId, out Vector3 muzzle))
                 startPos = muzzle;
             
-            var pm = MonoBehaviourSingleton<PuckManager>.Instance;
+            var pm = Game.Pucks;
             if (pm == null) return false;
             
             // Calculate ballistic velocity
@@ -996,72 +988,13 @@ namespace MaxPractice
             if (Instance != null && MaxPracticePlugin.YoyoPlayers.Contains(steamId))
                 Instance.OnPuckFired(puck, steamId);
 
-            if (player.Stick == null) return;
-            
-            var collisionBuffer = player.Stick.NetworkObjectCollisionRecorder;
-            if (collisionBuffer == null) return;
-            
-            try
-            {
-                var buffer = GetCollisionRecorderBuffer(collisionBuffer);
-                if (buffer == null) return;
-                
-                NetworkObjectReference puckRef = new NetworkObjectReference(puck.NetworkObject);
-                
-                // Remove existing if present
-                NetworkObjectCollision existing = default;
-                bool found = false;
-                foreach (var c in buffer)
-                {
-                    if (c.NetworkObjectReference.Equals(puckRef))
-                    {
-                        existing = c;
-                        found = true;
-                        break;
-                    }
-                }
-                if (found) buffer.Remove(existing);
-                if (buffer.Count >= 10) buffer.RemoveAt(0);
-                
-                buffer.Add(new NetworkObjectCollision
-                {
-                    NetworkObjectReference = puckRef,
-                    Time = Time.time
-                });
-            }
-            catch { }
+            // Make the game itself treat this as the player's puck. That used to mean
+            // writing an entry into the stick's NetworkObjectCollisionRecorder buffer; the
+            // recorder is gone and the game now keeps a single replicated
+            // Stick.LastTouchedPuck, which is what PuckRegistry.GetPlayerPuck reads.
+            Game.SetLastTouchedPuck(player, puck);
         }
 
-        private static NetworkList<NetworkObjectCollision> GetCollisionRecorderBuffer(NetworkObjectCollisionRecorder recorder)
-        {
-            if (recorder == null) return null;
-
-            try
-            {
-                var bufferProp = typeof(NetworkObjectCollisionRecorder).GetProperty("Buffer", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                if (bufferProp != null)
-                {
-                    var propValue = bufferProp.GetValue(recorder) as NetworkList<NetworkObjectCollision>;
-                    if (propValue != null)
-                        return propValue;
-                }
-            }
-            catch { }
-
-            try
-            {
-                if (bufferField == null)
-                {
-                    bufferField = typeof(NetworkObjectCollisionRecorder).GetField("buffer", BindingFlags.NonPublic | BindingFlags.Instance)
-                        ?? typeof(NetworkObjectCollisionRecorder).GetField("Buffer", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                }
-
-                if (bufferField == null) return null;
-                return bufferField.GetValue(recorder) as NetworkList<NetworkObjectCollision>;
-            }
-            catch { return null; }
-        }
-        
         /// <summary>
         /// Snapshot of who currently has a puck on their string, for YoyoStringNetwork.
         ///

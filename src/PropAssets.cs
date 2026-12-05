@@ -365,7 +365,7 @@ namespace MaxPractice
             _colliders.Clear();
             try
             {
-                var playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+                var playerManager = Game.Players;
                 if (playerManager == null) return _colliders;
 
                 foreach (var player in playerManager.GetPlayers(false))

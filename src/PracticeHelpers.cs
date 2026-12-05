@@ -45,7 +45,7 @@ namespace MaxPractice
         {
             get
             {
-                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gm = Game.GameManager;
                 return gm != null && gm.Phase == GamePhase.Warmup;
             }
         }
@@ -70,8 +70,7 @@ namespace MaxPractice
                 // Fallback to SteamId if available
                 if (p != null && p.SteamId != null)
                 {
-                    var steamIdValue = p.SteamId.Value;
-                    if (ulong.TryParse(steamIdValue.ToString(), out ulong val) && val != 0)
+                    if (ulong.TryParse(p.SteamId, out ulong val) && val != 0)
                         return val;
                 }
             }
@@ -131,7 +130,7 @@ namespace MaxPractice
                 if (_pendingChatSends.Count == 0) return;
             }
 
-            ChatManager chatManager = NetworkBehaviourSingleton<ChatManager>.Instance;
+            ChatManager chatManager = Game.ChatManager;
             if (chatManager == null)
                 chatManager = UnityEngine.Object.FindFirstObjectByType<ChatManager>();
             if (chatManager == null) return;
@@ -301,7 +300,7 @@ namespace MaxPractice
         private static Player FindPlayerBySteamIdUncached(ulong clientId)
         {
             // On dedicated servers, PlayerManager is most reliable
-            var pm = MonoBehaviourSingleton<PlayerManager>.Instance;
+            var pm = Game.Players;
             if (pm != null)
             {
                 foreach (var p in pm.GetPlayers())
@@ -316,7 +315,7 @@ namespace MaxPractice
 
                     try
                     {
-                        if (p.SteamId != null && ulong.TryParse(p.SteamId.Value.ToString(), out ulong parsedSteamId) && parsedSteamId == clientId)
+                        if (p.SteamId != null && ulong.TryParse(p.SteamId, out ulong parsedSteamId) && parsedSteamId == clientId)
                             return p;
                     }
                     catch { }
@@ -409,7 +408,7 @@ namespace MaxPractice
         /// </summary>
         public static Puck SpawnPuckWithCleanup(Vector3 position, Quaternion rotation, Vector3 velocity, bool isReplay = false)
         {
-            var puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
+            var puckManager = Game.Pucks;
             if (puckManager == null) return null;
             
             // Check puck count BEFORE spawning using PuckManager's internal list (efficient)
@@ -513,7 +512,7 @@ namespace MaxPractice
                     }
                     
                     // Fallback: Try to get visuals from another valid puck
-                    var puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
+                    var puckManager = Game.Pucks;
                     if (puckManager != null)
                     {
                         var allPucks = puckManager.GetPucks(false);
@@ -599,13 +598,14 @@ namespace MaxPractice
                 var syncObj = puck.SynchronizedObject;
                 if (syncObj != null) syncObj.enabled = false;
                 
-                // Disable NetworkObjectCollisionRecorder (we don't need collision tracking for static obstacles)
-                var collisionBuffer = puck.NetworkObjectCollisionRecorder;
-                if (collisionBuffer != null) collisionBuffer.enabled = false;
-                
-                // Disable CollisionRecorder
-                var collisionRecorder = puck.CollisionRecorder;
-                if (collisionRecorder != null) collisionRecorder.enabled = false;
+                // Disable contact reporting (we don't need touch tracking for static
+                // obstacles). CollisionReporter replaced both the old
+                // NetworkObjectCollisionRecorder and CollisionRecorder.
+                var collisionReporter = puck.CollisionReporter;
+                if (collisionReporter != null) collisionReporter.enabled = false;
+
+                var replayTouchTracker = puck.ReplayTouchTracker;
+                if (replayTouchTracker != null) replayTouchTracker.enabled = false;
                 
                 // Disable the Puck component itself (stops FixedUpdate processing)
                 puck.enabled = false;
@@ -633,14 +633,6 @@ namespace MaxPractice
                 {
                     if (ei != null && ei.gameObject != null)
                         UnityEngine.Object.Destroy(ei.gameObject);
-                }
-                
-                // Also destroy the controller
-                var elevationControllers = go.GetComponentsInChildren<PuckElevationIndicatorController>(true);
-                foreach (var ec in elevationControllers)
-                {
-                    if (ec != null && ec.gameObject != null)
-                        UnityEngine.Object.Destroy(ec.gameObject);
                 }
             }
             catch (Exception ex)
@@ -695,7 +687,7 @@ namespace MaxPractice
                 if (handleColliders == null || handleColliders.Length == 0) return;
                 
                 // Ignore collisions with all player bodies
-                var playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+                var playerManager = Game.Players;
                 if (playerManager != null)
                 {
                     foreach (var player in playerManager.GetPlayers(false))
@@ -992,7 +984,7 @@ namespace MaxPractice
         {
             try
             {
-                var puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
+                var puckManager = Game.Pucks;
                 if (pucks == null && puckManager != null)
                     pucks = puckManager.GetPucks(true);
                 

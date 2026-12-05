@@ -401,7 +401,7 @@ namespace MaxPractice
 
                 if (isIntermission)
                 {
-                    try { if (body.Stamina.Value != 1f) body.Stamina.Value = 1f; } catch { }
+                    try { Game.RefillStamina(body); } catch { }
                     UpdateIntermission();
                     return;
                 }
@@ -415,7 +415,7 @@ namespace MaxPractice
                     // it decides something changed, builds and queues a replication payload.
                     // Stamina is pinned to a constant here, so after the first tick every
                     // write is asking the netcode layer to re-establish that nothing moved.
-                    if (body.Stamina.Value != 1f) body.Stamina.Value = 1f;
+                    Game.RefillStamina(body);
                 }
                 catch { return; }
 
@@ -428,7 +428,7 @@ namespace MaxPractice
 
                 try
                 {
-                    if (body.HasFallen.Value || body.HasSlipped)
+                    if (body.HasFallen || body.HasSlipped)
                     {
                         fallenTimer += _throttleDelta;
                         if (fallenTimer >= FALLEN_RESPAWN_DELAY)
@@ -448,8 +448,7 @@ namespace MaxPractice
                             }
 
                             body.KeepUpright.Balance = 1f;
-                            if (body.HasFallen.Value) body.HasFallen.Value = false;
-                            body.HasSlipped = false;
+                            Game.ClearFallen(body);
 
                             ResetInputs();
                             fallenTimer = 0f;
@@ -702,7 +701,7 @@ namespace MaxPractice
 
                         bool isPostDashStand = (Time.time - lastDashTime) < postDashStandDuration;
                         bool isSliding = false;
-                        try { isSliding = body.IsSliding.Value; } catch { }
+                        try { isSliding = body.IsSliding; } catch { }
                         bool needsCrabDash = Mathf.Abs(lateralX) > 0.3f;
 
                         if (!resetScheduled && distToPuck < 2.0f)
@@ -735,7 +734,7 @@ namespace MaxPractice
                                     try
                                     {
                                         bool dashRight = isRedTeam ? (lateralX > 0) : (lateralX < 0);
-                                        if (dashRight) body.DashRight(); else body.DashLeft();
+                                        if (dashRight) Game.DashRight(body); else Game.DashLeft(body);
                                         lastDashTime = Time.time;
                                     }
                                     catch { }
@@ -773,7 +772,7 @@ namespace MaxPractice
                         bool isPostDashStand = (Time.time - lastDashTime) < postDashStandDuration;
                         bool needsCrabDash = Mathf.Abs(lateralX) > 1.0f;
                         bool isSliding = false;
-                        try { isSliding = body.IsSliding.Value; } catch { }
+                        try { isSliding = body.IsSliding; } catch { }
 
                         try { playerInput.StopInput.ServerValue = false; } catch { }
 
@@ -799,7 +798,7 @@ namespace MaxPractice
                                     try
                                     {
                                         bool dashRight = isRedTeam ? (lateralX > 0) : (lateralX < 0);
-                                        if (dashRight) body.DashRight(); else body.DashLeft();
+                                        if (dashRight) Game.DashRight(body); else Game.DashLeft(body);
                                         lastDashTime = Time.time;
                                     }
                                     catch { }
@@ -819,7 +818,7 @@ namespace MaxPractice
                         }
 
                         bool currentlySliding = false;
-                        try { currentlySliding = body.IsSliding.Value; } catch { }
+                        try { currentlySliding = body.IsSliding; } catch { }
 
                         if (!currentlySliding && Mathf.Abs(toIntercept.z) > 0.1f)
                         {
@@ -870,7 +869,7 @@ namespace MaxPractice
                         {
                             playerInput.SlideInput.ServerValue = false;
                             bool isSliding = false;
-                            try { isSliding = body.IsSliding.Value; } catch { }
+                            try { isSliding = body.IsSliding; } catch { }
                             if (!isSliding)
                             {
                                 playerInput.JumpInput.ServerValue += 1;
@@ -1041,8 +1040,8 @@ namespace MaxPractice
                 playerInput.LookInput.ServerValue = true;
                 playerInput.LookAngleInput.ServerValue = new Vector2(pitch, yaw);
                 SendLookInput(true);
-                short compX = NetworkingUtils.CompressFloatToShort(pitch, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
-                short compY = NetworkingUtils.CompressFloatToShort(yaw, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
+                short compX = NetworkUtils.CompressFloatToShort(pitch, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
+                short compY = NetworkUtils.CompressFloatToShort(yaw, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
                 SendLookAngle(compX, compY);
                 isLookingAtPuckBehind = true;
 
@@ -1076,7 +1075,7 @@ namespace MaxPractice
         {
             try
             {
-                var puckManager = PuckManager.Instance;
+                var puckManager = Game.Pucks;
                 if (puckManager == null) return null;
                 var pucks = puckManager.GetPucks(false);
                 if (pucks == null || pucks.Count == 0) return null;
@@ -1095,7 +1094,7 @@ namespace MaxPractice
                     try
                     {
                         if (puck.gameObject == null || puck.transform == null) continue;
-                        if (puck.IsReplay != null && puck.IsReplay.Value) continue;
+                        if (puck.IsReplay) continue;
                         Vector3 pp = puck.transform.position;
                         bool isBehind = isRedTeam ? (pp.z < gPos.z) : (pp.z > gPos.z);
                         if (!isBehind) continue;
@@ -1200,7 +1199,7 @@ namespace MaxPractice
                 try { lateralVelocity = rb.linearVelocity.x; } catch { }
 
                 bool isSliding = false;
-                try { isSliding = body.IsSliding.Value; } catch { }
+                try { isSliding = body.IsSliding; } catch { }
 
                 bool isOvershooting = Mathf.Abs(lateralDist) < 1.5f &&
                                       ((lateralDist > 0 && lateralVelocity > 2f) ||
@@ -1222,7 +1221,7 @@ namespace MaxPractice
                         try
                         {
                             bool dashRight = redTeam ? (lateralDist > 0) : (lateralDist < 0);
-                            if (dashRight) body.DashRight(); else body.DashLeft();
+                            if (dashRight) Game.DashRight(body); else Game.DashLeft(body);
                             lastDashTime = Time.time;
                         }
                         catch { }
@@ -1288,14 +1287,14 @@ namespace MaxPractice
             // Practice override: in warmup, every shot is "dangerous" so the goalie always sweeps.
             try
             {
-                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gm = Game.GameManager;
                 if (gm != null && gm.Phase == GamePhase.Warmup) return true;
             }
             catch { }
 
             try
             {
-                var pm = PlayerManager.Instance;
+                var pm = Game.Players;
                 if (pm == null) return false;
                 var players = pm.GetSpawnedPlayers(false);
                 if (players == null) return false;
@@ -1305,7 +1304,7 @@ namespace MaxPractice
                     if (p == null) continue;
                     try
                     {
-                        if (p.IsReplay != null && p.IsReplay.Value) continue;
+                        if (p.IsReplay) continue;
                         if (p == controlledPlayer) continue;
                         if (p.Team == team) continue;            // skip teammates
                         if (p.PlayerBody == null) continue;
@@ -1329,7 +1328,7 @@ namespace MaxPractice
         {
             try
             {
-                var pm = PlayerManager.Instance;
+                var pm = Game.Players;
                 if (pm == null) return null;
                 var players = pm.GetSpawnedPlayers(false);
                 if (players == null || players.Count == 0) return null;
@@ -1341,7 +1340,7 @@ namespace MaxPractice
                     if (p == null) continue;
                     try
                     {
-                        if (p.IsReplay != null && p.IsReplay.Value) continue;
+                        if (p.IsReplay) continue;
                         if (p == controlledPlayer) continue;
                         if (p.Team != team) continue;                      // same team only
                         if (p.Role == PlayerRole.Goalie) continue;         // skip the other goalie
@@ -1405,7 +1404,7 @@ namespace MaxPractice
         {
             try
             {
-                var puckManager = PuckManager.Instance;
+                var puckManager = Game.Pucks;
                 if (puckManager == null) return null;
                 var pucks = puckManager.GetPucks(false);
                 if (pucks == null || pucks.Count == 0) return null;
@@ -1420,7 +1419,7 @@ namespace MaxPractice
                     {
                         if (puck.gameObject == null) continue;
                         if (puck.transform == null) continue;
-                        if (puck.IsReplay != null && puck.IsReplay.Value) continue;
+                        if (puck.IsReplay) continue;
 
                         Vector3 puckPos = puck.transform.position;
                         bool puckBehindGoalLine = isRedTeam ? (puckPos.z < gPos.z) : (puckPos.z > gPos.z);
@@ -1572,8 +1571,8 @@ namespace MaxPractice
                     playerInput.LookInput.ServerValue = true;
                     playerInput.LookAngleInput.ServerValue = new Vector2(lookV, lookH);
                     SendLookInput(true);
-                    short compX = NetworkingUtils.CompressFloatToShort(lookV, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
-                    short compY = NetworkingUtils.CompressFloatToShort(lookH, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
+                    short compX = NetworkUtils.CompressFloatToShort(lookV, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
+                    short compY = NetworkUtils.CompressFloatToShort(lookH, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
                     SendLookAngle(compX, compY);
                 }
             }
@@ -1622,9 +1621,9 @@ namespace MaxPractice
                 // Keep stamina pinned at 1 — every Jump() drains stamina, so without this the
                 // goalie runs out after 2-3 jumps and stops bouncing. Also restore upright state
                 // in case a prior sad reaction's 40% flop left Balance=0 / HasFallen=true.
-                try { if (body.Stamina.Value != 1f) body.Stamina.Value = 1f; } catch { }
+                try { Game.RefillStamina(body); } catch { }
                 try { if (body.KeepUpright != null) body.KeepUpright.Balance = 1f; } catch { }
-                try { body.HasFallen.Value = false; body.HasSlipped = false; } catch { }
+                try { Game.ClearFallen(body); } catch { }
 
                 // Zero out movement — celebrating in place.
                 playerInput.MoveInput.ServerValue = Vector2.zero;
@@ -1667,8 +1666,8 @@ namespace MaxPractice
                 playerInput.LookInput.ServerValue = true;
                 playerInput.LookAngleInput.ServerValue = new Vector2(lookV, lookH);
                 SendLookInput(true);
-                short compX = NetworkingUtils.CompressFloatToShort(lookV, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
-                short compY = NetworkingUtils.CompressFloatToShort(lookH, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
+                short compX = NetworkUtils.CompressFloatToShort(lookV, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
+                short compY = NetworkUtils.CompressFloatToShort(lookH, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
                 SendLookAngle(compX, compY);
 
                 // Bounce: invoke PlayerBody.Jump() directly every CELEBRATE_JUMP_INTERVAL.
@@ -1745,8 +1744,8 @@ namespace MaxPractice
                 Vector2 sadAngle = sadLookUp ? new Vector2(-25f, 0f) : new Vector2(75f, 0f);
                 playerInput.LookAngleInput.ServerValue = sadAngle;
 
-                short compX = NetworkingUtils.CompressFloatToShort(sadAngle.x, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
-                short compY = NetworkingUtils.CompressFloatToShort(sadAngle.y, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
+                short compX = NetworkUtils.CompressFloatToShort(sadAngle.x, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
+                short compY = NetworkUtils.CompressFloatToShort(sadAngle.y, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
                 SendLookAngle(compX, compY);
             }
             catch { }
@@ -1779,7 +1778,7 @@ namespace MaxPractice
                 try
                 {
                     if (body != null && body.KeepUpright != null) body.KeepUpright.Balance = 1f;
-                    if (body != null) { body.HasFallen.Value = false; body.HasSlipped = false; }
+                    if (body != null) { Game.ClearFallen(body); }
                 }
                 catch { }
             }
@@ -1816,8 +1815,8 @@ namespace MaxPractice
                         float lookH = Mathf.Sin(intermissionPhase * 2f) * 25f;
                         playerInput.LookAngleInput.ServerValue = new Vector2(25f, lookH);
                         SendLookInput(true);
-                        short cx0 = NetworkingUtils.CompressFloatToShort(25f, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
-                        short cy0 = NetworkingUtils.CompressFloatToShort(lookH, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
+                        short cx0 = NetworkUtils.CompressFloatToShort(25f, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
+                        short cy0 = NetworkUtils.CompressFloatToShort(lookH, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
                         SendLookAngle(cx0, cy0);
                         break;
                     }
@@ -1833,8 +1832,8 @@ namespace MaxPractice
                         playerInput.LookInput.ServerValue = true;
                         playerInput.LookAngleInput.ServerValue = new Vector2(10f, 0f);
                         SendLookInput(true);
-                        short cx1 = NetworkingUtils.CompressFloatToShort(10f, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
-                        short cy1 = NetworkingUtils.CompressFloatToShort(0f, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
+                        short cx1 = NetworkUtils.CompressFloatToShort(10f, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
+                        short cy1 = NetworkUtils.CompressFloatToShort(0f, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
                         SendLookAngle(cx1, cy1);
                         break;
                     }
@@ -1850,8 +1849,8 @@ namespace MaxPractice
                             playerInput.LookInput.ServerValue = true;
                             playerInput.LookAngleInput.ServerValue = new Vector2(75f, 0f);
                             SendLookInput(true);
-                            short cx2 = NetworkingUtils.CompressFloatToShort(75f, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
-                            short cy2 = NetworkingUtils.CompressFloatToShort(0f, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
+                            short cx2 = NetworkUtils.CompressFloatToShort(75f, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
+                            short cy2 = NetworkUtils.CompressFloatToShort(0f, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
                             SendLookAngle(cx2, cy2);
                         }
                         ResetInputs();
@@ -1873,10 +1872,10 @@ namespace MaxPractice
                         {
                             intermissionDashTimer = 0f;
                             bool isSliding = false;
-                            try { isSliding = body.IsSliding.Value; } catch { }
+                            try { isSliding = body.IsSliding; } catch { }
                             if (isSliding)
                             {
-                                if (moveX > 0) body.DashRight(); else body.DashLeft();
+                                if (moveX > 0) Game.DashRight(body); else Game.DashLeft(body);
                             }
                         }
 
@@ -1894,11 +1893,11 @@ namespace MaxPractice
                         {
                             intermissionDashTimer = 0f;
                             bool isSliding = false;
-                            try { isSliding = body.IsSliding.Value; } catch { }
+                            try { isSliding = body.IsSliding; } catch { }
                             if (isSliding)
                             {
-                                if (Mathf.Sin(intermissionPhase * 3f) > 0) body.DashRight();
-                                else body.DashLeft();
+                                if (Mathf.Sin(intermissionPhase * 3f) > 0) Game.DashRight(body);
+                                else Game.DashLeft(body);
                             }
                         }
 
@@ -1911,8 +1910,8 @@ namespace MaxPractice
                         float lookH4 = Mathf.Sin(intermissionPhase * 3f) * 20f;
                         playerInput.LookAngleInput.ServerValue = new Vector2(lookV4, lookH4);
                         SendLookInput(true);
-                        short vx4 = NetworkingUtils.CompressFloatToShort(lookV4, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
-                        short vy4 = NetworkingUtils.CompressFloatToShort(lookH4, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
+                        short vx4 = NetworkUtils.CompressFloatToShort(lookV4, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
+                        short vy4 = NetworkUtils.CompressFloatToShort(lookH4, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
                         SendLookAngle(vx4, vy4);
                         break;
                     }
@@ -1931,8 +1930,8 @@ namespace MaxPractice
                         float lookV5 = 20f + Mathf.Sin(intermissionPhase * 1.8f) * 20f;
                         playerInput.LookAngleInput.ServerValue = new Vector2(lookV5, lookH5);
                         SendLookInput(true);
-                        short wx5 = NetworkingUtils.CompressFloatToShort(lookV5, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
-                        short wy5 = NetworkingUtils.CompressFloatToShort(lookH5, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
+                        short wx5 = NetworkUtils.CompressFloatToShort(lookV5, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
+                        short wy5 = NetworkUtils.CompressFloatToShort(lookH5, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
                         SendLookAngle(wx5, wy5);
                         break;
                     }
@@ -1951,8 +1950,8 @@ namespace MaxPractice
                         float lookV6 = slideOn ? 50f : 25f;
                         playerInput.LookAngleInput.ServerValue = new Vector2(lookV6, 0f);
                         SendLookInput(true);
-                        short bx6 = NetworkingUtils.CompressFloatToShort(lookV6, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
-                        short by6 = NetworkingUtils.CompressFloatToShort(0f, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
+                        short bx6 = NetworkUtils.CompressFloatToShort(lookV6, playerInput.MinimumLookAngle.x, playerInput.MaximumLookAngle.x);
+                        short by6 = NetworkUtils.CompressFloatToShort(0f, playerInput.MinimumLookAngle.y, playerInput.MaximumLookAngle.y);
                         SendLookAngle(bx6, by6);
                         break;
                     }

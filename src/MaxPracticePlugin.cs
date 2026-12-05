@@ -239,6 +239,37 @@ public class MaxPracticePlugin : IPuckPlugin
         ConfigManager.Log("MaxPracticePlugin constructed");
     }
 
+    /// <summary>
+    /// What harmony.PatchAll() does, one patch class at a time.
+    ///
+    /// PatchAll stops at the first class whose target cannot be resolved, which leaves
+    /// every class after it unpatched: one renamed game method and most of the mod
+    /// silently stops working. The game is a moving target - the port to the event-bus
+    /// build renamed or privatised dozens of them - so a class that fails is logged by
+    /// name and the rest still go on.
+    /// </summary>
+    private void ApplyAttributePatches()
+    {
+        int failed = 0;
+        foreach (Type type in AccessTools.GetTypesFromAssembly(typeof(MaxPracticePlugin).Assembly))
+        {
+            try
+            {
+                harmony.CreateClassProcessor(type).Patch();
+            }
+            catch (Exception e)
+            {
+                failed++;
+                Exception cause = e.InnerException ?? e;
+                Debug.LogError($"[MaxPractice] Patch class {type.FullName} was not applied: {cause.Message}");
+            }
+        }
+
+        if (failed > 0)
+            Debug.LogError($"[MaxPractice] {failed} patch class(es) failed - the features they back are " +
+                           "inactive. This usually means the game updated; check for a newer MaxPractice build.");
+    }
+
     public bool OnEnable()
     {
         try
@@ -246,7 +277,12 @@ public class MaxPracticePlugin : IPuckPlugin
             // Initialize config system first
             ConfigManager.Initialize();
             
-            harmony.PatchAll();
+            ApplyAttributePatches();
+
+            // Puck touch history (who last touched which puck) is rebuilt from the game's
+            // PuckTouched event now that Puck.GetPlayerCollisions() is gone.
+            try { Game.BindEvents(); }
+            catch (Exception e) { Debug.LogError("[MaxPractice] Could not bind game events: " + e.Message); }
             
             // Register NullRef suppression handler EARLY - before any fake players spawn
             RegisterNullRefSuppression();
@@ -269,9 +305,12 @@ public class MaxPracticePlugin : IPuckPlugin
 
                 go.AddComponent<MaxPracticeUI>();
 
-                // Only meaningful where that panel exists: it blocks the game's chat-open
-                // action for as long as the panel is up.
-                MaxPractice.MenuInputBlock.Apply(harmony);
+                // Only meaningful where that panel exists: a UIView registered with the
+                // game's UIManager that reports the panel as an open, input-capturing
+                // view - which is what frees the cursor, stops skating input, keeps chat
+                // closed and claims Esc for as long as the panel is up.
+                try { go.AddComponent<MaxPractice.MenuInputBlock>(); }
+                catch (Exception e) { Debug.LogError("[MaxPractice] Menu view registration failed: " + e); }
             }
             
             UnityEngine.Object.DontDestroyOnLoad(go);
@@ -344,6 +383,9 @@ public class MaxPracticePlugin : IPuckPlugin
     {
         try
         {
+            try { Game.UnbindEvents(); }
+            catch { }
+
             var manager = GameObject.Find("MaxPracticeManager");
             if (manager != null) UnityEngine.Object.Destroy(manager);
 
@@ -411,7 +453,7 @@ public class MaxPracticePlugin : IPuckPlugin
             // that window.
             try
             {
-                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gm = Game.GameManager;
                 if (gm != null)
                 {
                     foreach (var kv in ActiveShooterSessions) gm.StopCoroutine(kv.Value);
@@ -592,13 +634,12 @@ public class MaxPracticePlugin : IPuckPlugin
             // Respawn a puck for the player if they're still connected
             try
             {
-                var playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
-                var puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
+                var playerManager = Game.Players;
+                var puckManager = Game.Pucks;
                 if (playerManager != null && puckManager != null)
                 {
                     // Find the player by steamId
-                    var steamIdString = new Unity.Collections.FixedString32Bytes(steamId.ToString());
-                    Player foundPlayer = playerManager.GetPlayerBySteamId(steamIdString);
+                    Player foundPlayer = playerManager.GetPlayerBySteamId(steamId.ToString());
                     
                     if (foundPlayer?.PlayerBody != null)
                     {
