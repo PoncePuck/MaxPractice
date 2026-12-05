@@ -80,7 +80,7 @@ public class WarmupGoalTriggerHandler : MonoBehaviour
     {
         if (puck == null) return;
 
-        var puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
+        var puckManager = Game.Pucks;
         if (puckManager != null)
         {
             puckManager.Server_DespawnPuck(puck);
@@ -97,7 +97,7 @@ public class WarmupGoalTriggerHandler : MonoBehaviour
         {
             if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer) return;
 
-            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+            var gm = Game.GameManager;
             if (gm == null || gm.Phase != GamePhase.Warmup) return;
 
             Puck puck = collider.GetComponentInParent<Puck>();
@@ -198,7 +198,7 @@ public class WarmupGoalTriggerHandler : MonoBehaviour
     private System.Collections.IEnumerator DeletePuckAndRespawnCore(Puck puck)
     {
         // Check phase immediately - if game already started, just delete and don't respawn
-        var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+        var gm = Game.GameManager;
         if (gm == null || gm.Phase != GamePhase.Warmup)
         {
             DespawnPuck(puck);
@@ -208,7 +208,7 @@ public class WarmupGoalTriggerHandler : MonoBehaviour
         yield return new WaitForSeconds(0.25f);
         
         // Check phase AGAIN after delay - game may have started during the wait
-        gm = NetworkBehaviourSingleton<GameManager>.Instance;
+        gm = Game.GameManager;
         if (gm == null || gm.Phase != GamePhase.Warmup)
         {
             // Game started - just delete, don't respawn
@@ -221,13 +221,13 @@ public class WarmupGoalTriggerHandler : MonoBehaviour
         yield return null;
         
         // Final phase check before spawning
-        gm = NetworkBehaviourSingleton<GameManager>.Instance;
+        gm = Game.GameManager;
         if (gm == null || gm.Phase != GamePhase.Warmup)
             yield break;
         
         try
         {
-            var puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
+            var puckManager = Game.Pucks;
             int puckCount = 0;
             if (puckManager != null)
             {

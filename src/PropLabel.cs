@@ -377,7 +377,7 @@ namespace MaxPractice
             try
             {
                 if (player.Username == null) return null;
-                return player.Username.Value.ToString();
+                return player.Username;
             }
             catch { return null; }
         }

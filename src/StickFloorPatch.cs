@@ -1,9 +1,12 @@
 // StickFloorPatch.cs - Let the stick blade go below world zero on a stacked sheet.
 //
-// StickPositioner.ShootRaycast places the blade against whatever the stick's raycast
-// hits, and then does this:
+// StickPositioner places the blade against whatever the stick's raycast hits, and then
+// does this:
 //
-//     val9.y = Mathf.Max(0f, val9.y);
+//     hitPosition.y = Mathf.Max(0f, hitPosition.y);
+//
+// The raycast solve used to be inline in ShootRaycast; it now lives in
+// TrySolveBladePosition, which ShootRaycast calls, and the two clamps moved with it.
 //
 // The blade target's world Y is clamped to zero, on the reasonable assumption that the
 // ice is at world zero and a blade below that is a bug. Both clamps sit in the branches
@@ -33,11 +36,13 @@ using UnityEngine;
 
 namespace MaxPractice
 {
-    [HarmonyPatch(typeof(StickPositioner), "ShootRaycast")]
+    [HarmonyPatch(typeof(StickPositioner), TargetName)]
     internal static class StickFloorPatch
     {
+        private const string TargetName = "TrySolveBladePosition";
+
         /// <summary>
-        /// Floor for the stick currently being positioned. ShootRaycast runs inside one
+        /// Floor for the stick currently being positioned. The solve runs inside one
         /// call, so a single field is enough - there is no interleaving to worry about.
         /// </summary>
         private static float _floor;
@@ -47,10 +52,10 @@ namespace MaxPractice
         /// <summary>Skip the patch rather than break PatchAll if the method ever moves.</summary>
         internal static bool Prepare()
         {
-            MethodInfo target = AccessTools.Method(typeof(StickPositioner), "ShootRaycast");
+            MethodInfo target = AccessTools.Method(typeof(StickPositioner), TargetName);
             if (target != null) return true;
 
-            Debug.LogWarning("[MaxPractice] StickPositioner.ShootRaycast not found — sticks will snap to " +
+            Debug.LogWarning("[MaxPractice] StickPositioner." + TargetName + " not found — sticks will snap to " +
                              "world zero when they touch the boards on a stacked practice sheet.");
             return false;
         }

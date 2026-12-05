@@ -397,7 +397,7 @@ namespace MaxPractice
                 // Give infinite stamina
                 // Only when it has actually drained - see the note in GoalieAI. This is a
                 // per-tick NetworkVariable write of a constant.
-                if (_body.Stamina.Value != 1f) _body.Stamina.Value = 1f;
+                Game.RefillStamina(_body);
                 
                 // Follow player at medium range (includes facing target)
                 FollowPlayer();
@@ -643,7 +643,7 @@ namespace MaxPractice
                 return false;
             }
             
-            var puckMgr = MonoBehaviourSingleton<PuckManager>.Instance;
+            var puckMgr = Game.Pucks;
             if (puckMgr == null) return false;
             
             var pucks = puckMgr.GetPucks(false);
@@ -680,7 +680,7 @@ namespace MaxPractice
                 // Check if this puck was last touched by our TargetPlayer
                 if (TargetPlayer != null)
                 {
-                    var collisions = puck.GetPlayerCollisions();
+                    var collisions = Game.GetPlayerCollisions(puck);
                     if (collisions.Count == 0) continue;   // No collision history - skip
                     if (collisions[collisions.Count - 1].Key != TargetPlayer) continue;
                 }
@@ -792,7 +792,7 @@ namespace MaxPractice
             if (desiredHand != _currentHandedness)
             {
                 _currentHandedness = desiredHand;
-                try { SkaterPlayer.Handedness.Value = desiredHand; } catch (Exception) { }
+                try { SkaterPlayer.Server_SetHandedness(desiredHand); } catch (Exception) { }
                 _lastHandednessSwitch = Time.time;
             }
         }
@@ -1079,12 +1079,8 @@ namespace MaxPractice
                 yield break;
             }
 
-            var playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            var playerManager = Game.Players;
             if (playerManager == null) yield break;
-            
-            var playerPrefabField = typeof(PlayerManager).GetField("playerPrefab", BindingFlags.NonPublic | BindingFlags.Instance);
-            Player playerPrefab = (Player)playerPrefabField?.GetValue(playerManager);
-            if (playerPrefab == null) yield break;
             
             var teamList = isRedTeam ? RedAISkaters : BlueAISkaters;
             
@@ -1115,15 +1111,24 @@ namespace MaxPractice
             {
                 ulong fakeClientId = 3333333UL + (ulong)uniqueTrafficNum + (ulong)(isRedTeam ? 0 : 1000);
                 
-                trafficPlayer = UnityEngine.Object.Instantiate(playerPrefab);
-                NetworkObject netObj = trafficPlayer.GetComponent<NetworkObject>();
-                
-                netObj.SpawnWithOwnership(fakeClientId, true);
-                
-                try { trafficPlayer.Username.Value = new FixedString32Bytes($"Traffic{uniqueTrafficNum}"); } catch (Exception) { }
-                try { trafficPlayer.SteamId.Value = new FixedString32Bytes($"Traffic{uniqueTrafficNum}"); } catch (Exception) { } // Set SteamId for filtering
-                try { trafficPlayer.Server_SetGameState(phase: null, team: isRedTeam ? PlayerTeam.Red : PlayerTeam.Blue, role: PlayerRole.Attacker, delay: 0f); } catch (Exception) { }
-                try { trafficPlayer.Number.Value = (byte)(70 + (uniqueTrafficNum % 30)); } catch (Exception) { }
+                // Name, steam id (used for filtering), team, role and number all travel in
+                // the spawn request now; they used to be written onto the instantiated
+                // prefab one network variable at a time. Phase stays None so the game mode
+                // never tries to seat the dummy - we spawn its character ourselves below.
+                trafficPlayer = Game.SpawnFakePlayer(
+                    fakeClientId,
+                    new PlayerGameState
+                    {
+                        Phase = PlayerPhase.None,
+                        Team = isRedTeam ? PlayerTeam.Red : PlayerTeam.Blue,
+                        Role = PlayerRole.Attacker
+                    },
+                    Game.StockCustomization(),
+                    PlayerHandedness.Right,
+                    $"Traffic{uniqueTrafficNum}",
+                    $"Traffic{uniqueTrafficNum}",
+                    70 + (uniqueTrafficNum % 30));
+                if (trafficPlayer == null) throw new InvalidOperationException("the game did not answer the spawn request");
                 
                 // Use first frame position if we have a recording
                 if (hasRecording && recording != null && recording.Frames.Count > 0)
@@ -1164,7 +1169,7 @@ namespace MaxPractice
             
             if (hasRecording && recording != null && recording.Frames.Count > 0)
             {
-                var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gameMgr = Game.GameManager;
                 if (gameMgr != null)
                 {
                     var playbackCoroutine = gameMgr.StartCoroutine(PlaybackRecording(trafficPlayer, recording));
@@ -1175,7 +1180,7 @@ namespace MaxPractice
             }
             else
             {
-                var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gameMgr = Game.GameManager;
                 if (gameMgr != null)
                 {
                     gameMgr.StartCoroutine(FreezeAndCopyPose(trafficPlayer, spawnRot, stickOffsetFromBody, stickRotOffset, bladeAngle, hasStickData));
@@ -1199,12 +1204,8 @@ namespace MaxPractice
             // wait, and a passer that lands after CleanupWarmupFeatures is never collected.
             if (!PracticeHelpers.IsWarmup) yield break;
 
-            var playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            var playerManager = Game.Players;
             if (playerManager == null) yield break;
-            
-            var playerPrefabField = typeof(PlayerManager).GetField("playerPrefab", BindingFlags.NonPublic | BindingFlags.Instance);
-            Player playerPrefab = (Player)playerPrefabField?.GetValue(playerManager);
-            if (playerPrefab == null) yield break;
             
             var teamList = isRedTeam ? RedAISkaters : BlueAISkaters;
             
@@ -1225,15 +1226,21 @@ namespace MaxPractice
             {
                 ulong fakeClientId = 4444444UL + (ulong)uniquePasserNum + (ulong)(isRedTeam ? 0 : 1000);
                 
-                passerPlayer = UnityEngine.Object.Instantiate(playerPrefab);
-                NetworkObject netObj = passerPlayer.GetComponent<NetworkObject>();
-                
-                netObj.SpawnWithOwnership(fakeClientId, true);
-                
-                try { passerPlayer.Username.Value = new FixedString32Bytes($"Passer{uniquePasserNum}"); } catch (Exception) { }
-                try { passerPlayer.SteamId.Value = new FixedString32Bytes($"Passer{uniquePasserNum}"); } catch (Exception) { } // Set SteamId for filtering
-                try { passerPlayer.Server_SetGameState(phase: null, team: isRedTeam ? PlayerTeam.Red : PlayerTeam.Blue, role: PlayerRole.Attacker, delay: 0f); } catch (Exception) { }
-                try { passerPlayer.Number.Value = (byte)(80 + (uniquePasserNum % 20)); } catch (Exception) { }
+                // See SpawnTrafficDelayed: identity and team go in the spawn request.
+                passerPlayer = Game.SpawnFakePlayer(
+                    fakeClientId,
+                    new PlayerGameState
+                    {
+                        Phase = PlayerPhase.None,
+                        Team = isRedTeam ? PlayerTeam.Red : PlayerTeam.Blue,
+                        Role = PlayerRole.Attacker
+                    },
+                    Game.StockCustomization(),
+                    PlayerHandedness.Right,
+                    $"Passer{uniquePasserNum}",
+                    $"Passer{uniquePasserNum}",
+                    80 + (uniquePasserNum % 20));
+                if (passerPlayer == null) throw new InvalidOperationException("the game did not answer the spawn request");
                 
                 passerPlayer.Server_SpawnCharacter(spawnPos, spawnRot, PlayerRole.Attacker);
                 
@@ -1643,7 +1650,7 @@ namespace MaxPractice
         {
             try
             {
-                var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gameMgr = Game.GameManager;
                 
                 // Stop playback coroutines
                 foreach (var kvp in PlaybackCoroutines.ToArray())
@@ -1722,7 +1729,7 @@ namespace MaxPractice
                     // Stop playback if any
                     if (PlaybackCoroutines.TryGetValue(traffic, out var coroutine))
                     {
-                        var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                        var gameMgr = Game.GameManager;
                         if (gameMgr != null && coroutine != null)
                             gameMgr.StopCoroutine(coroutine);
                         PlaybackCoroutines.Remove(traffic);

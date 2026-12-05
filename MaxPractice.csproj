@@ -21,10 +21,28 @@
     <DeployDir>$(GameDir)\Plugins\MaxPractice</DeployDir>
   </PropertyGroup>
 
+  <!--
+    The plugin loader looks for a "B<build number>" folder inside the plugin's own
+    folder and loads the DLL from the highest one that is not newer than the running
+    game. A plugin is only treated as compatible - and so only loads on a client
+    without the player force-enabling it - when that folder's number matches the game
+    build exactly. (Dedicated servers load it either way, with a warning.)
+
+    Pass the build number to deploy into that folder:
+        dotnet build -p:GameBuild=<number shown as "B<number>" in the game>
+    Without it the DLL goes to the plugin root, as before.
+  -->
+  <PropertyGroup Condition="'$(GameBuild)' != ''">
+    <DeployDir>$(DeployDir)\B$(GameBuild)</DeployDir>
+  </PropertyGroup>
+
     <!--
       Reference EVERY DLL from the live game's Managed folder so we always
-      build against the current build (b897). Local libs/ is kept only for
-      a few packages the game doesn't ship (SocketIO, etc).
+      build against the installed build. That now includes Puck.Core.dll and
+      Puck.UI.dll, which the game split out of Puck.dll (event bus and singleton
+      bases in Core; UIManager, UIView, the chat, scoreboard and minimap in UI).
+      Local libs/ is kept only for a few packages the game doesn't ship
+      (SocketIO, etc).
 
       Past pitfall: libs/ used to contain stale copies of every game DLL
       from B202, which silently shadowed live references and made the mod
@@ -62,7 +80,8 @@
       <Private>false</Private>
     </Reference>
 
-    <!-- Main game assembly, pinned to a local snapshot (b1153). Refresh with:
+    <!-- Main game assembly, pinned to a local snapshot (the Steam "beta" branch
+         build: typed event bus, PlayerRegistry / PuckRegistry). Refresh with:
          cp "$(GameManaged)\Puck.dll" libs\Puck.dll -->
     <Reference Include="Puck">
       <HintPath>libs\Puck.dll</HintPath>
