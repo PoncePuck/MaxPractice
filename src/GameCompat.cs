@@ -259,9 +259,12 @@ namespace MaxPractice
             GoalieAIManager.SuppressPlayerAnnouncements = true;
             try
             {
+                // Supporter level, admin level and MMR are passed by position: the first
+                // of those parameters has already been renamed once between beta builds
+                // (PatreonLevel -> SupporterLevel), and a positional argument survives that.
                 EventManager.Trigger(new PlayerSpawnRequested(
                     clientId, gameState, customization, handedness, steamId, username, number,
-                    PatreonLevel: 0, AdminLevel: 0, Mmr: 0,
+                    0, 0, 0,
                     IsBot: true,
                     Spawned: p => spawned = p));
             }
