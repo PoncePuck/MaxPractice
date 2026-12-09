@@ -177,7 +177,7 @@ public static class FakePlayerDetector
         {
             if (player.Username != null)
             {
-                string username = player.Username.Value.ToString();
+                string username = player.Username;
                 if (username != null && username.Contains("Dummy"))
                     return true;
             }
@@ -207,7 +207,9 @@ public static class FakePlayerDetector
         if (movement == null) return false;
         try
         {
-            return IsFakePlayerBody(movement.PlayerBody);
+            // Movement no longer carries a PlayerBody reference; both components sit on the
+            // same GameObject (PlayerBody.Movement = GetComponent<Movement>()).
+            return IsFakePlayerBody(movement.GetComponent<PlayerBody>());
         }
         catch { return false; }
     }
@@ -241,7 +243,7 @@ public static class FakePlayerDetector
             // Or check username
             if (player.Username != null)
             {
-                string username = player.Username.Value.ToString();
+                string username = player.Username;
                 if (username != null && (username.Contains("Traffic") || username.Contains("Passer")))
                     return true;
             }
@@ -484,7 +486,8 @@ public static class SkipCompTweaks_MovementFixedUpdatePatch
         {
             try
             {
-                if (__instance?.PlayerBody != null && FakePlayerDetector.IsAnyFakePlayerBody(__instance.PlayerBody))
+                PlayerBody body = __instance != null ? __instance.GetComponent<PlayerBody>() : null;
+                if (body != null && FakePlayerDetector.IsAnyFakePlayerBody(body))
                 {
                     return null; // Suppress the exception for fake players
                 }
@@ -565,31 +568,14 @@ public static class SkipCompTweaks_PlayerBodyFixedUpdatePatch
 }
 
 /// <summary>
-/// Catch NRE from CompetitivePuckTweaks' PlayerBodyDashLeftPatch on fake players
-/// (CompTweaks dereferences Player.IsReplay.Value in the prefix).
+/// Catch NREs thrown by another mod's dash patch on fake players (CompetitivePuckTweaks
+/// dereferenced Player.IsReplay in its prefix).
+///
+/// DashLeft() and DashRight() were folded into one private Dash(float direction), so
+/// the two finalizers that used to sit on them are one finalizer here.
 /// </summary>
-[HarmonyPatch(typeof(PlayerBody), "DashLeft")]
-public static class SkipCompTweaks_DashLeftPatch
-{
-    [HarmonyFinalizer]
-    public static Exception Finalizer(PlayerBody __instance, Exception __exception)
-    {
-        if (__exception == null) return null;
-        try
-        {
-            if (FakePlayerDetector.IsAnyFakePlayerBody(__instance))
-                return null;
-        }
-        catch { }
-        return __exception;
-    }
-}
-
-/// <summary>
-/// Catch NRE from CompetitivePuckTweaks' PlayerBodyDashRightPatch on fake players.
-/// </summary>
-[HarmonyPatch(typeof(PlayerBody), "DashRight")]
-public static class SkipCompTweaks_DashRightPatch
+[HarmonyPatch(typeof(PlayerBody), "Dash")]
+public static class SkipCompTweaks_DashPatch
 {
     [HarmonyFinalizer]
     public static Exception Finalizer(PlayerBody __instance, Exception __exception)
@@ -715,29 +701,9 @@ public static class SkipCompTweaks_StickPositionerFixedUpdatePatch
     }
 }
 
-/// <summary>
-/// Catch NRE from CompetitivePuckTweaks' PlayerLegPadFixedUpdate (Prefix on
-/// PlayerLegPad.FixedUpdate). Only active when ExtraLegPadTweening is enabled,
-/// but when it is, it dereferences LegPadHelper without checking the parent
-/// PlayerBody. Walk up to the body and skip for fake players.
-/// </summary>
-[HarmonyPatch(typeof(PlayerLegPad), "FixedUpdate")]
-public static class SkipCompTweaks_PlayerLegPadFixedUpdatePatch
-{
-    [HarmonyFinalizer]
-    public static Exception Finalizer(PlayerLegPad __instance, Exception __exception)
-    {
-        if (__exception == null) return null;
-        try
-        {
-            var body = __instance != null ? __instance.GetComponentInParent<PlayerBody>() : null;
-            if (FakePlayerDetector.IsAnyFakePlayerBody(body))
-                return null;
-        }
-        catch { }
-        return __exception;
-    }
-}
+// PlayerLegPad.FixedUpdate no longer exists (the pad is driven from PlayerBody now), so
+// the finalizer that guarded another mod's prefix on it has nothing left to attach to -
+// and neither does that prefix.
 
 /// <summary>
 /// Catch NRE from CompetitivePuckTweaks' PlayerLegPadTweenPatch (Prefix on
@@ -787,7 +753,7 @@ public static class PracticeStaminaPatch
             {
                 // Per PlayerBody per physics tick for every opted-in player, so the
                 // comparison is worth making before handing the netcode layer a write.
-                if (body.Stamina.Value != 1f) body.Stamina.Value = 1f;
+                Game.RefillStamina(body);
             }
         }
         catch (Exception) { }
@@ -949,7 +915,7 @@ public static class FakePlayerStickCollisionPatch
                 return;
 
             string username = "unknown";
-            try { username = player.Username.Value.ToString(); } catch { }
+            try { username = player.Username; } catch { }
 
             ConfigManager.Dbg($"[MaxPractice] FakePlayerStickCollisionPatch: Stick spawned for {username}, clientId={player.OwnerClientId}");
 
@@ -1110,7 +1076,7 @@ public static class FakePlayerStickCollisionPatch
                 if (otherBladeCollider != null && otherBladeCollider.sharedMesh != null)
                 {
                     _cachedBladeMesh = otherBladeCollider.sharedMesh;
-                    ConfigManager.Dbg($"[MaxPractice] Found valid blade mesh from {otherStick.Player?.Username.Value}: {_cachedBladeMesh.name}");
+                    ConfigManager.Dbg($"[MaxPractice] Found valid blade mesh from {otherStick.Player?.Username}: {_cachedBladeMesh.name}");
                     return _cachedBladeMesh;
                 }
             }
@@ -1218,113 +1184,58 @@ public static class FakePlayerStickFixedUpdatePatch
 }
 
 // ============================================================================
-// AUTO-SHOW CHAT ON NEW SYSTEM MESSAGE — client-side
-// Without this, the chat panel may be hidden when our mod sends system messages
-// (vote results, "Puck spawned.", etc.), so players don't see the feedback.
-// Patches UIChat.AddChatMessage (client-only) to call Show() right after a message
-// is added to the message list. On dedicated servers UIChat instances don't exist,
-// so the patch is dormant there.
+// AUTO-SHOW CHAT ON NEW SYSTEM MESSAGE — removed
+// Older builds let a player collapse the chat panel, so this file used to patch
+// UIChat.AddChatMessage and call Show() whenever one of our system messages
+// arrived. The chat is now a retained view whose visibility is derived from state
+// (UIChat.ShouldBeVisible: in a game, and the "show game UI" setting on), with no
+// Show/Hide to call and no way to collapse it short of hiding the whole HUD - a
+// choice we should not override. Nothing to patch.
+// ============================================================================
+
+// ============================================================================
+// VOTE SYSTEM PATCH - /vs and /vw on practice-only servers
 //
-// Limited to system messages. It used to fire on EVERY message, which meant a
-// warmup-only practice mod was reopening the chat panel on every client for every
-// line of ordinary player chat, all game long — overriding whatever the player had
-// chosen and doing it most often during live play, when the mod should be invisible.
-// Our own feedback arrives as a system message: PracticeHelpers sends through the
-// string overloads of ChatManager.Server_BroadcastChatMessage /
-// Server_SendChatMessage, which build the ChatMessage server-side with IsSystem set.
-// ============================================================================
-[HarmonyPatch(typeof(UIChat), nameof(UIChat.AddChatMessage))]
-public static class UIChat_AutoShow_Patch
-{
-    [HarmonyPostfix]
-    public static void Postfix(UIChat __instance, ChatMessage chatMessage)
-    {
-        try
-        {
-            if (__instance == null) return;
-            // ChatMessage is a class here, not a struct - null is reachable.
-            if (chatMessage == null || !chatMessage.IsSystem) return;
-            __instance.Show();
-        }
-        catch { }
-    }
-}
-
-// ============================================================================
-// VOTE SYSTEM PATCHES - Exclude fake players from vote calculations
-// The game calculates votes needed using PlayerManager.GetPlayers().Count
-// We patch VoteManagerController to exclude our fake players from that count.
+// This used to do two jobs on VoteManager.Server_AddVote. Only one is left:
+//
+//   - Blocking start / warmup votes when DisableVoting=true. Votes now begin in
+//     VoteManager.Server_StartVote(Player initiator, VoteProposal proposal); the
+//     proposal still carries the same names ("start", "warmup", "kick", "forfeit").
+//
+//   - Lowering requiredVotes so a vote was not stuck waiting on AI goalies and traffic
+//     dummies. There is no requiredVotes argument to correct any more: the threshold is
+//     derived from the list of eligible voters, which the game builds from
+//     PlayerRegistry.GetPlayersByTeams - and GoalieAIManager already strips fake
+//     players out of the registry's roster. They are never enrolled as voters, so the
+//     count is right without us touching it.
 // ============================================================================
 
-/// <summary>
-/// Patch VoteManager.Server_AddVote to (a) block /vs and /vw on practice-only
-/// servers when DisableVoting=true, and (b) reduce requiredVotes to exclude
-/// fake players (AI goalies, traffic dummies) so a vote isn't stuck waiting
-/// for non-existent humans.
-///
-/// API note: pre-b897 this was Server_CreateVote(VoteType, ref votesNeeded, ...).
-/// The new API uses string names ("start"/"warmup"/"kick"/"forfeit") and the
-/// caller pre-computes requiredVotes via Utils.GetVoteMajority. We override
-/// after counting fakes in the vote's `teams`, reusing the game's own
-/// majority formula so behavior matches what humans expect.
-/// </summary>
-[HarmonyPatch(typeof(VoteManager), "Server_AddVote")]
-public static class VoteManager_Server_AddVote_Patch
+[HarmonyPatch(typeof(VoteManager), nameof(VoteManager.Server_StartVote))]
+public static class VoteManager_Server_StartVote_Patch
 {
     [HarmonyPrefix]
     [HarmonyPriority(Priority.First)]
-    public static bool Prefix(string name, string title, string description, PlayerTeam[] teams, float timeout, string steamId, ref int requiredVotes, object data = null)
+    public static bool Prefix(VoteProposal proposal, ref VoteCastResult __result)
     {
         try
         {
             if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer)
                 return true;
 
+            string name = proposal.Name;
             if (ConfigManager.Config.DisableVoting && (name == "start" || name == "warmup"))
             {
                 Debug.Log($"[MaxPractice] Blocked {name} vote (DisableVoting=true)");
+
+                // The caller reports anything other than Cast back to the player; this
+                // one reads "You can't take part in this vote".
+                __result = VoteCastResult.NotEligible;
                 return false;
             }
-
-            if (MaxPracticePlugin.FakePlayers.Count == 0)
-                return true;
-
-            var playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
-            if (playerManager == null)
-                return true;
-
-            // Match the caller's population: kick/forfeit pass a single team, start/warmup pass both.
-            var votingPlayers = teams != null && teams.Length > 0
-                ? playerManager.GetPlayersByTeams(teams)
-                : playerManager.GetPlayers(false);
-
-            int fakeCount = 0;
-            foreach (var p in votingPlayers)
-            {
-                if (FakePlayerDetector.IsAnyFakePlayer(p)) fakeCount++;
-            }
-            if (fakeCount == 0)
-                return true;
-
-            int realPlayerCount = votingPlayers.Count - fakeCount;
-            if (realPlayerCount < 1) realPlayerCount = 1;
-
-            // Mirror Utils.GetVoteMajority so the threshold matches the game's own rule.
-            int corrected;
-            switch (realPlayerCount)
-            {
-                case 1: corrected = 1; break;
-                case 2: corrected = 2; break;
-                default: corrected = UnityEngine.Mathf.CeilToInt((float)(realPlayerCount - 1) * 0.75f); break;
-            }
-            if (corrected < 1) corrected = 1;
-
-            Debug.Log($"[MaxPractice] Correcting {name} vote requiredVotes: {requiredVotes} → {corrected} (real:{realPlayerCount}, fakes:{fakeCount})");
-            requiredVotes = corrected;
         }
         catch (System.Exception ex)
         {
-            Debug.LogError($"[MaxPractice] VoteManager.Server_AddVote patch error: {ex.Message}\n{ex.StackTrace}");
+            Debug.LogError($"[MaxPractice] VoteManager.Server_StartVote patch error: {ex.Message}\n{ex.StackTrace}");
         }
         return true;
     }
@@ -1363,7 +1274,7 @@ public static class WarmupTimerPausePatch
             if (!ConfigManager.Config.PauseWarmupTimer) return true;
             if (!NetworkManager.Singleton.IsServer) return true;
 
-            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+            var gm = Game.GameManager;
             if (gm == null) return true;
 
             // Only freeze the tick while we're in warmup so non-warmup phases
@@ -1406,7 +1317,7 @@ public static class PlayerManager_GetPlayerSteamIds_Patch
                 {
                     try
                     {
-                        string steamId = fakePlayer.SteamId.Value.ToString();
+                        string steamId = fakePlayer.SteamId;
                         if (!string.IsNullOrEmpty(steamId))
                         {
                             fakePlayerSteamIds.Add(steamId);

@@ -36,7 +36,7 @@ public static class PracticeCommandPatch
             ulong clientId = rpcParams.Receive.SenderClientId;
 
             // Look up the Player from clientId
-            var playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            var playerManager = Game.Players;
             Player player = playerManager?.GetPlayerByClientId(clientId);
             if (player == null) return true;
 
@@ -159,7 +159,7 @@ public static class PracticeCommandPatch
     {
         try
         {
-            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+            var gm = Game.GameManager;
             if (gm == null || gm.Phase != GamePhase.Warmup)
             {
                 SendPrivate(ui, clientId, WHITE + "This command is only available during warmup phase." + EC);
@@ -725,7 +725,7 @@ public static class PracticeCommandPatch
                 {
                     return false;
                 }
-                var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gameMgr = Game.GameManager;
                 if (gameMgr == null)
                 {
                     SendPrivate(ui, clientId, RED + "Could not start recording." + EC);
@@ -775,7 +775,7 @@ public static class PracticeCommandPatch
                 {
                     return false;
                 }
-                var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gameMgr = Game.GameManager;
                 if (gameMgr == null)
                 {
                     SendPrivate(ui, clientId, RED + "Could not spawn traffic." + EC);
@@ -945,7 +945,7 @@ public static class PracticeCommandPatch
                 handleCount = Mathf.Max(0, handleCount - shooterCount - netCount);
                 
                 // Clear all pucks using PuckManager's list (efficient)
-                var puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
+                var puckManager = Game.Pucks;
                 if (puckManager != null)
                 {
                     var pucks = puckManager.GetPucks(true).ToArray(); // ToArray to avoid modification during iteration
@@ -1012,7 +1012,7 @@ public static class PracticeCommandPatch
                 }
                 MaxPracticePlugin.FakePlayers.Clear();
                 
-                Broadcast(ui, TeamColor(player) + B + player.Username.Value + EB + EC + WHITE +
+                Broadcast(ui, TeamColor(player) + B + player.Username + EB + EC + WHITE +
                     $" cleared everything ({puckCount} pucks, {handleCount} cones, {shooterCount} passers, " +
                     $"{netCount} nets, {trafficCount} traffic, {dummyCount} dummies)" + EC);
                 return false;
@@ -1063,7 +1063,7 @@ public static class PracticeCommandPatch
             // /clearpucks - clears pucks but NOT handle pucks or closest puck to each player
             if (cmd == "/clearpucks" || cmd == "/clear" || cmd == "/c" || cmd == "/emptypucks")
             {
-                var puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
+                var puckManager = Game.Pucks;
                 if (puckManager == null)
                 {
                     SendPrivate(ui, clientId, RED + "Could not find puck manager." + EC);
@@ -1083,7 +1083,7 @@ public static class PracticeCommandPatch
                 int afterCount = puckManager.GetPucks(true).Count;
                 int cleared = beforeCount - afterCount;
                 
-                Broadcast(ui, TeamColor(player) + B + player.Username.Value + EB + EC + WHITE + " cleared " + cleared + " puck(s), kept " + afterCount + " closest to players");
+                Broadcast(ui, TeamColor(player) + B + player.Username + EB + EC + WHITE + " cleared " + cleared + " puck(s), kept " + afterCount + " closest to players");
                 return false;
             }
 
@@ -1191,7 +1191,7 @@ public static class PracticeCommandPatch
                     MaxPracticePlugin.HandlePucks[senderSteam] = new List<Puck>();
 
                 // Get GameManager to run coroutines
-                var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gameMgr = Game.GameManager;
                 if (gameMgr == null)
                 {
                     SendPrivate(ui, clientId, RED + "Could not spawn cones." + EC);
@@ -1295,7 +1295,7 @@ public static class PracticeCommandPatch
                     return false;
                 }
 
-                var gameMgrNet = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gameMgrNet = Game.GameManager;
                 if (gameMgrNet == null)
                 {
                     SendPrivate(ui, clientId, RED + "Could not spawn the net." + EC);
@@ -1393,7 +1393,7 @@ public static class PracticeCommandPatch
                     MaxPracticePlugin.HandlePucks[senderSteam] = new List<Puck>();
 
                 // Get GameManager to run coroutines
-                var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gameMgr = Game.GameManager;
                 if (gameMgr == null)
                 {
                     SendPrivate(ui, clientId, RED + "Could not spawn minefield." + EC);
@@ -1488,7 +1488,7 @@ public static class PracticeCommandPatch
                 
                 if (MaxPracticePlugin.ActiveShooterSessions.TryGetValue(senderSteam, out var existingCoroutine))
                 {
-                    var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                    var gameMgr = Game.GameManager;
                     if (gameMgr != null)
                         gameMgr.StopCoroutine(existingCoroutine);
                     MaxPracticePlugin.ActiveShooterSessions.Remove(senderSteam);
@@ -1530,7 +1530,7 @@ public static class PracticeCommandPatch
             {
                 if (MaxPracticePlugin.ActiveShooterSessions.TryGetValue(senderSteam, out var coroutine))
                 {
-                    var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                    var gameMgr = Game.GameManager;
                     if (gameMgr != null)
                         gameMgr.StopCoroutine(coroutine);
                     MaxPracticePlugin.ActiveShooterSessions.Remove(senderSteam);
@@ -1553,7 +1553,7 @@ public static class PracticeCommandPatch
                 }
                 if (MaxPracticePlugin.ActiveTipPracSessions.TryGetValue(senderSteam, out var existingCoroutine))
                 {
-                    var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                    var gameMgr = Game.GameManager;
                     if (gameMgr != null)
                         gameMgr.StopCoroutine(existingCoroutine);
                     MaxPracticePlugin.ActiveTipPracSessions.Remove(senderSteam);
@@ -1593,7 +1593,7 @@ public static class PracticeCommandPatch
             {
                 if (MaxPracticePlugin.ActiveTipPracSessions.TryGetValue(senderSteam, out var coroutine))
                 {
-                    var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+                    var gameMgr = Game.GameManager;
                     if (gameMgr != null)
                         gameMgr.StopCoroutine(coroutine);
                     MaxPracticePlugin.ActiveTipPracSessions.Remove(senderSteam);
@@ -1643,7 +1643,7 @@ public static class PracticeCommandPatch
             if (!GoalieVote.IsActive) return;
 
             string verb = GoalieVote.TargetState ? "ENABLE" : "DISABLE";
-            PracticeHelpers.SendChatMessage(ui, ORANGE + B + player.Username.Value + EB + EC + WHITE +
+            PracticeHelpers.SendChatMessage(ui, ORANGE + B + player.Username + EB + EC + WHITE +
                 $" started a vote to {verb} AI goalies. Type /votegoalies (or /vg) to vote yes. {GoalieVote.CurrentYes}/{GoalieVote.Needed} so far, {(int)GoalieVote.SecondsRemaining}s remaining." + EC);
             return;
         }

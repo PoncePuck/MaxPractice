@@ -2,7 +2,7 @@
 //
 // Puck quantises every synchronized position into an Int16, PER AXIS, against a
 // fixed range: SynchronizedObjectData holds POSITION_MIN/MAX_X = +/-25 and
-// POSITION_MIN/MAX_Y and _Z = +/-50, and NetworkingUtils.CompressFloatToShort maps
+// POSITION_MIN/MAX_Y and _Z = +/-50, and NetworkUtils.CompressFloatToShort maps
 // [min,max] onto the full short. The vanilla rink is ~45 m wide and ~91.5 m long,
 // which only just fits that box centred on the origin - there is no room to put a
 // second sheet beside it.

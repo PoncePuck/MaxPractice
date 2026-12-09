@@ -42,9 +42,25 @@ namespace MaxPractice
         // Prevent re-entry during spawn/despawn.
         private static bool isProcessing;
 
-        // When true, GetPlayers/GetSpawnedPlayers postfixes don't filter AI goalies out — needed so
-        // the replay recorder captures their movement.
+        // When true, the PlayerRegistry postfixes don't filter fake players out — needed so
+        // the replay recorder captures their movement, and so this mod can find its own
+        // bots through the same registry it hides them from.
         internal static bool bypassFilter;
+
+        /// <summary>See <see cref="bypassFilter"/>. Save and restore around the read.</summary>
+        internal static bool BypassFakePlayerFilter
+        {
+            get => bypassFilter;
+            set => bypassFilter = value;
+        }
+
+        /// <summary>
+        /// While true, the game mode's "has joined / has left the server" and "joined team"
+        /// broadcasts are dropped. Set around the synchronous spawn or despawn of a fake
+        /// player - see Game.SpawnFakePlayer - so the suppression is exact rather than a
+        /// guess from the wording of the message.
+        /// </summary>
+        internal static bool SuppressPlayerAnnouncements;
 
         public static Player RedAIGoalie => MaxPracticePlugin.RedTeamDummy;
         public static Player BlueAIGoalie => MaxPracticePlugin.BlueTeamDummy;
@@ -110,7 +126,7 @@ namespace MaxPractice
                 // spawned - including one someone had just asked for with /dummy. They come back
                 // on the next evaluation, so the symptom was goalies blinking out a few seconds
                 // into warmup for no visible reason.
-                var gmNow = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gmNow = Game.GameManager;
                 GamePhase phaseNow = gmNow != null ? gmNow.Phase : GamePhase.None;
                 if (phaseNow == GamePhase.GameOver || phaseNow == GamePhase.PostGame || phaseNow == GamePhase.None)
                     DespawnAll();
@@ -133,7 +149,7 @@ namespace MaxPractice
 
         private static void EvaluateGoalieNeeds()
         {
-            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+            var gm = Game.GameManager;
             if (gm == null) return;
 
             GamePhase phase = gm.Phase;
@@ -155,13 +171,13 @@ namespace MaxPractice
             bool hasHumanRedGoalie = false;
             bool hasHumanBlueGoalie = false;
 
-            var pm = MonoBehaviourSingleton<PlayerManager>.Instance;
+            var pm = Game.Players;
             if (pm == null) return;
 
             foreach (Player player in pm.GetSpawnedPlayers(false))
             {
                 if (player == null) continue;
-                if (player.IsReplay != null && player.IsReplay.Value) continue;
+                if (player.IsReplay) continue;
                 if (IsAIGoalie(player)) continue;
                 if (player.Role == PlayerRole.Goalie)
                 {
@@ -196,7 +212,7 @@ namespace MaxPractice
             isProcessing = true;
             try
             {
-                var playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+                var playerManager = Game.Players;
                 if (playerManager == null)
                 {
                     Debug.LogError("[MaxPractice] GoalieAIManager: PlayerManager not available");
@@ -206,8 +222,9 @@ namespace MaxPractice
                 ulong clientId = isRed ? RedClientId : BlueClientId;
                 string botName = isRed ? RedBotName : BlueBotName;
 
-                // If a leftover Player object exists at this clientId, reuse it.
-                Player existing = playerManager.GetPlayerByClientId(clientId);
+                // If a leftover Player object exists at this clientId, reuse it. Unfiltered:
+                // PlayerRegistry hides this mod's fake players from every ordinary lookup.
+                Player existing = playerManager.GetPlayerByClientIdUnfiltered(clientId);
                 if (existing != null)
                 {
                     if (!existing.IsCharacterSpawned)
@@ -228,53 +245,16 @@ namespace MaxPractice
                     Role = PlayerRole.Goalie
                 };
 
-                // Stock cosmetic IDs. Default-constructed PlayerCustomizationState has every ID = 0,
-                // which the game's PlayerHead/PlayerTorso/PlayerGroin/StickMesh reject as "invalid" and
-                // fall back to blank/white textures. -1 is the "no value, use server default" sentinel;
-                // positive numbers point at specific catalog entries. The chosen IDs (513/526/2048/2621)
-                // are the game's stock defaults, not Toasters-specific.
-                PlayerCustomizationState customization = new PlayerCustomizationState
-                {
-                    FlagID = -1,
-                    MustacheID = -1,
-                    BeardID = -1,
-                    HeadgearIDBlueAttacker = 513,
-                    HeadgearIDRedAttacker = 513,
-                    HeadgearIDBlueGoalie = 526,
-                    HeadgearIDRedGoalie = 526,
-                    JerseyIDBlueAttacker = 2048,
-                    JerseyIDRedAttacker = 2048,
-                    JerseyIDBlueGoalie = 2048,
-                    JerseyIDRedGoalie = 2048,
-                    StickSkinIDBlueAttacker = 2621,
-                    StickSkinIDRedAttacker = 2621,
-                    StickSkinIDBlueGoalie = 2621,
-                    StickSkinIDRedGoalie = 2621,
-                    StickShaftTapeIDBlueAttacker = -1,
-                    StickShaftTapeIDRedAttacker = -1,
-                    StickShaftTapeIDBlueGoalie = -1,
-                    StickShaftTapeIDRedGoalie = -1,
-                    StickBladeTapeIDBlueAttacker = -1,
-                    StickBladeTapeIDRedAttacker = -1,
-                    StickBladeTapeIDBlueGoalie = -1,
-                    StickBladeTapeIDRedGoalie = -1,
-                };
+                PlayerCustomizationState customization = Game.StockCustomization();
 
-                playerManager.Server_SpawnPlayer(
+                Player aiPlayer = Game.SpawnFakePlayer(
                     clientId,
                     gameState,
                     customization,
                     PlayerHandedness.Right,
-                    "0",          // steamID
+                    "0",          // steamId
                     botName,      // username
-                    62,           // number
-                    0,            // patreonLevel
-                    0,            // adminLevel
-                    false,        // isMuted
-                    false         // isReplay
-                );
-
-                Player aiPlayer = playerManager.GetPlayerByClientId(clientId);
+                    62);          // number
                 if (aiPlayer == null)
                 {
                     Debug.LogError($"[MaxPractice] GoalieAIManager: Failed to spawn {botName}");
@@ -369,8 +349,7 @@ namespace MaxPractice
                     if (aiPlayer.IsCharacterSpawned)
                         aiPlayer.Server_DespawnCharacter();
 
-                    if (aiPlayer.NetworkObject != null && aiPlayer.NetworkObject.IsSpawned)
-                        aiPlayer.NetworkObject.Despawn();
+                    Game.DespawnFakePlayer(aiPlayer.NetworkObject);
                 }
                 catch (Exception e)
                 {
@@ -405,7 +384,7 @@ namespace MaxPractice
             // not fall over or jump around when the user is trying to work on their shot.
             try
             {
-                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gm = Game.GameManager;
                 if (gm != null && gm.Phase == GamePhase.Warmup) return;
             }
             catch { }
@@ -446,7 +425,7 @@ namespace MaxPractice
             if (newPhase == GamePhase.GameOver)
             {
                 const float EndOfGameAnimDuration = 10f;
-                var gmRef = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gmRef = Game.GameManager;
                 if (gmRef != null)
                 {
                     int red = gmRef.RedScore;
@@ -530,7 +509,7 @@ namespace MaxPractice
             if (aiGoalie == null || !aiGoalie.IsCharacterSpawned) return;
             if (aiGoalie.PlayerBody == null) return;
             var (pos, rot) = GetCreasePosition(team);
-            aiGoalie.PlayerBody.Server_Teleport(pos, rot);
+            Game.Teleport(aiGoalie.PlayerBody, pos, rot);
         }
 
         private static void DespawnAICharactersOnly()
@@ -609,7 +588,15 @@ namespace MaxPractice
         // ============================================================
 
         /// <summary>
-        /// Suppress "has joined/left the server" chat for AI goalies.
+        /// Suppress the game mode's "has joined / has left the server" and "joined team"
+        /// chat lines for fake players.
+        ///
+        /// Two tests, because neither covers everything alone. The flag is exact - it is up
+        /// only for the duration of a spawn or despawn this mod itself started (see
+        /// Game.SpawnFakePlayer) - but a fake player can also leave by a route the mod does
+        /// not drive, such as the server shutting down or an admin's kick. Those are caught
+        /// by name. The announcement wraps the username in a &lt;player=...&gt; tag, so the
+        /// name is matched as a substring rather than at the start of the line.
         /// </summary>
         [HarmonyPatch(typeof(ChatManager), nameof(ChatManager.Server_BroadcastChatMessage), new[] { typeof(string), typeof(string) })]
         public static class SuppressBotChatMessagesPatch
@@ -618,11 +605,18 @@ namespace MaxPractice
             public static bool Prefix(string content, string color)
             {
                 if (content == null) return true;
-                if ((content.Contains(RedBotName) || content.Contains(BlueBotName)) &&
-                    (content.Contains("has joined the server") || content.Contains("has left the server")))
-                {
+
+                bool isAnnouncement = content.Contains("has joined the server")
+                                   || content.Contains("has left the server")
+                                   || content.Contains(" joined team ");
+                if (!isAnnouncement) return true;
+
+                if (SuppressPlayerAnnouncements) return false;
+
+                if (content.Contains(">" + RedBotName + "<") || content.Contains(">" + BlueBotName + "<") ||
+                    content.StartsWith(RedBotName + " ") || content.StartsWith(BlueBotName + " "))
                     return false;
-                }
+
                 return true;
             }
         }
@@ -631,29 +625,24 @@ namespace MaxPractice
         /// Return <paramref name="source"/> with every MaxPractice fake player removed, or the
         /// same list untouched when it holds none.
         ///
-        /// Shared by the GetPlayers and GetSpawnedPlayers postfixes, which had the same body
-        /// written out twice. Both are called from the game's own per-frame and per-tick paths
-        /// (scoreboard, vote thresholds, pause logic), so the shape matters:
+        /// PlayerRegistry.GetPlayers is called from the game's own per-frame and per-tick
+        /// paths (scoreboard, bot targeting, statistics), so the shape matters:
         ///
-        ///  - It counts first and returns the original list when nothing needs dropping. That
-        ///    is the common case for GetSpawnedPlayers, and it was allocating a full copy for
-        ///    it anyway.
+        ///  - It counts first and returns the original list when nothing needs dropping.
         ///  - The copy, when one is needed, is sized exactly and built with an index loop.
         ///    `.Where(...).ToList()` allocated a closure, an iterator and a list that then grew
         ///    by doubling.
         ///
-        /// What it must NOT do is filter in place. PlayerManager.GetPlayers returns its BACKING
+        /// What it must NOT do is filter in place. PlayerRegistry.GetPlayers returns its BACKING
         /// LIST, not a copy, so removing from it deletes the fake player from the game's roster
-        /// permanently - RemoveStalePlayers/RebuildPlayerLists rebuild from that same list, so
-        /// nothing puts it back, and the bot vanishes from replays and from GetPlayerByClientId.
+        /// permanently and the bot vanishes from replays and from every lookup.
         /// Allocating a new list is the price of filtering a collection we do not own.
         ///
         /// Membership is tested against the FakePlayers HashSet by reference rather than through
-        /// the broader clientId/username detector, because FakePlayers is populated AFTER the
-        /// spawn-time GetPlayerByClientId lookup the AI spawn flow depends on: a brand-new fake
-        /// has to slip through that one lookup, then be filtered from every call after it.
+        /// the broader clientId/username detector: it is one hash probe per player, and the
+        /// set is exactly the players this mod spawned.
         /// </summary>
-        private static List<Player> WithoutFakePlayers(List<Player> source)
+        private static IReadOnlyList<Player> WithoutFakePlayers(IReadOnlyList<Player> source)
         {
             if (source == null) return null;
 
@@ -676,17 +665,23 @@ namespace MaxPractice
 
         /// <summary>
         /// Strip every kind of MaxPractice fake player (AI goalies, traffic dummies,
-        /// passer AIs) from PlayerManager.GetPlayers(). The tab scoreboard, vote
-        /// thresholds, pause logic, etc. all read this; if a traffic dummy slips
-        /// through it shows up on the scoreboard as a real connected player.
+        /// passer AIs) from PlayerRegistry.GetPlayers(). The tab scoreboard, vote
+        /// thresholds, the game mode's phase preparation, etc. all read this; if a traffic
+        /// dummy slips through it shows up on the scoreboard as a real connected player and
+        /// the game mode tries to walk it through team and position select.
         /// bypassFilter is set by the replay recorder patches so AI goalies are
         /// captured in replays.
+        ///
+        /// This used to be a postfix on PlayerManager.GetPlayers / GetSpawnedPlayers. The
+        /// roster moved to the static PlayerRegistry, GetSpawnedPlayers is gone, and the
+        /// single-player lookups below no longer route through GetPlayers - they walk the
+        /// private list directly - so each one needs its own postfix to stay consistent.
         /// </summary>
-        [HarmonyPatch(typeof(PlayerManager), nameof(PlayerManager.GetPlayers))]
+        [HarmonyPatch(typeof(PlayerRegistry), nameof(PlayerRegistry.GetPlayers))]
         public static class ExcludeFromPlayerListPatch
         {
             [HarmonyPostfix]
-            public static void Postfix(ref List<Player> __result)
+            public static void Postfix(ref IReadOnlyList<Player> __result)
             {
                 if (bypassFilter) return;
                 if (MaxPracticePlugin.FakePlayers.Count == 0) return;
@@ -694,15 +689,121 @@ namespace MaxPractice
             }
         }
 
-        [HarmonyPatch(typeof(PlayerManager), nameof(PlayerManager.GetSpawnedPlayers))]
-        public static class ExcludeFromSpawnedPlayerListPatch
+        /// <summary>
+        /// The single-player lookups: a fake player is "not found" unless the filter is
+        /// bypassed. Before the registry split these all went through GetPlayers() and so
+        /// inherited its filter; now they have to be told.
+        ///
+        /// GetPlayerBySteamId matters beyond tidiness: GoalCreditTracker only credits a
+        /// toucher whose steam id still resolves to a player, so hiding fakes here is what
+        /// keeps an AI goalie or a traffic dummy off the goal and assist lines - the job
+        /// the old Puck.GetPlayerCollisions postfix did.
+        /// </summary>
+        [HarmonyPatch]
+        public static class ExcludeFromPlayerLookupPatch
         {
+            static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+            {
+                // Client id and steam id are unique, so a fake hit simply means "not found".
+                foreach (string name in new[] { "GetPlayerByClientId", "GetPlayerBySteamId" })
+                {
+                    var method = AccessTools.Method(typeof(PlayerRegistry), name);
+                    if (method != null && method.ReturnType == typeof(Player))
+                        yield return method;
+                    else
+                        Debug.LogWarning($"[MaxPractice] PlayerRegistry.{name} not found - fake players stay visible to it.");
+                }
+            }
+
             [HarmonyPostfix]
-            public static void Postfix(ref List<Player> __result)
+            public static void Postfix(ref Player __result)
             {
                 if (bypassFilter) return;
+                if (ReferenceEquals(__result, null)) return;
                 if (MaxPracticePlugin.FakePlayers.Count == 0) return;
-                __result = WithoutFakePlayers(__result);
+                if (MaxPracticePlugin.FakePlayers.Contains(__result)) __result = null;
+            }
+        }
+
+        /// <summary>
+        /// Username and jersey number are NOT unique, and the registry returns the first
+        /// match. If that first match is a fake, a real player further down the list with
+        /// the same name or number must still be found - "/kick 62" has to reach the human
+        /// wearing 62, not report nobody because an AI goalie wears it too. So on a fake
+        /// hit these two look again through the filtered roster instead of giving up.
+        /// </summary>
+        [HarmonyPatch(typeof(PlayerRegistry), nameof(PlayerRegistry.GetPlayerByUsername))]
+        public static class ExcludeFromPlayerUsernameLookupPatch
+        {
+            [HarmonyPostfix]
+            public static void Postfix(ref Player __result, string username, bool caseSensitive)
+            {
+                if (bypassFilter) return;
+                if (ReferenceEquals(__result, null)) return;
+                if (!MaxPracticePlugin.FakePlayers.Contains(__result)) return;
+
+                var comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+                IReadOnlyList<Player> real = PlayerRegistry.GetPlayers();
+                __result = null;
+                for (int i = 0; i < real.Count; i++)
+                {
+                    if (string.Equals(real[i].Username, username, comparison))
+                    {
+                        __result = real[i];
+                        return;
+                    }
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(PlayerRegistry), "GetPlayerByNumber")]
+        public static class ExcludeFromPlayerNumberLookupPatch
+        {
+            [HarmonyPostfix]
+            public static void Postfix(ref Player __result, int number)
+            {
+                if (bypassFilter) return;
+                if (ReferenceEquals(__result, null)) return;
+                if (!MaxPracticePlugin.FakePlayers.Contains(__result)) return;
+
+                IReadOnlyList<Player> real = PlayerRegistry.GetPlayers();
+                __result = null;
+                for (int i = 0; i < real.Count; i++)
+                {
+                    if (real[i].Number == number)
+                    {
+                        __result = real[i];
+                        return;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// PublicGameMode holds warmup until both teams have a player, and the team-select
+        /// screen shows these counts. A lone AI goalie must not count as "red has a player".
+        /// </summary>
+        [HarmonyPatch(typeof(PlayerRegistry), nameof(PlayerRegistry.CountPlayersByTeam))]
+        public static class ExcludeFromTeamCountPatch
+        {
+            [HarmonyPostfix]
+            public static void Postfix(PlayerTeam team, ref int __result)
+            {
+                if (bypassFilter) return;
+                if (__result <= 0) return;
+                var fakes = MaxPracticePlugin.FakePlayers;
+                if (fakes.Count == 0) return;
+
+                int fakeOnTeam = 0;
+                foreach (Player fake in fakes)
+                {
+                    try
+                    {
+                        if (fake != null && !fake.IsReplay && fake.Team == team) fakeOnTeam++;
+                    }
+                    catch { }
+                }
+                if (fakeOnTeam > 0) __result = Math.Max(0, __result - fakeOnTeam);
             }
         }
 
@@ -716,9 +817,8 @@ namespace MaxPractice
         ///
         /// We subtract the count of fake-client-id entries directly from the live
         /// ConnectedClientsList, so the published count matches what real players
-        /// see on the scoreboard (which uses PlayerManager.GetPlayers() — already
-        /// filtered by our patches). Uses Newtonsoft.Json (a project reference);
-        /// System.Text.Json isn't shipped.
+        /// see on the scoreboard (which uses PlayerRegistry.GetPlayers() — already
+        /// filtered by our patches). Uses Newtonsoft.Json (a project reference).
         /// </summary>
         [HarmonyPatch(typeof(TCPServer), nameof(TCPServer.SendMessageAsync))]
         public static class FixTcpPlayerCountPatch
@@ -755,28 +855,30 @@ namespace MaxPractice
         }
 
         /// <summary>
-        /// Bypass GetPlayers/GetSpawnedPlayers filtering while the replay recorder runs, so AI goalies
-        /// get captured in replay events.
+        /// Bypass the PlayerRegistry filtering while the replay recorder seeds itself, so AI
+        /// goalies get captured in replay events. Server_StartRecording walks
+        /// PlayerRegistry.GetPlayers() to record everyone already on the ice.
         /// </summary>
         [HarmonyPatch(typeof(ReplayRecorder), nameof(ReplayRecorder.Server_StartRecording))]
         public static class ReplayStartRecordingPatch
         {
             [HarmonyPrefix] public static void Prefix() => bypassFilter = true;
-            [HarmonyPostfix] public static void Postfix() => bypassFilter = false;
+            [HarmonyFinalizer] public static void Finalizer() => bypassFilter = false;
         }
 
         [HarmonyPatch(typeof(ReplayRecorder), "Server_Tick")]
         public static class ReplayTickPatch
         {
             [HarmonyPrefix] public static void Prefix() => bypassFilter = true;
-            [HarmonyPostfix] public static void Postfix() => bypassFilter = false;
+            [HarmonyFinalizer] public static void Finalizer() => bypassFilter = false;
         }
 
         /// <summary>
         /// During phase transitions the game can clear Role to None before the recorder
         /// captures the body spawn event. Force-correct AI goalies back to Goalie role.
+        /// (Both recorder methods are private now, hence the string names.)
         /// </summary>
-        [HarmonyPatch(typeof(ReplayRecorder), nameof(ReplayRecorder.Server_AddPlayerBodySpawnedEvent))]
+        [HarmonyPatch(typeof(ReplayRecorder), "Server_AddPlayerBodySpawnedEvent")]
         public static class FixReplayBodySpawnedRolePatch
         {
             [HarmonyPrefix]
@@ -784,16 +886,12 @@ namespace MaxPractice
             {
                 if (playerBody == null || playerBody.Player == null) return;
                 if (!IsAIGoalieClientId(playerBody.OwnerClientId)) return;
-                var gs = playerBody.Player.GameState.Value;
-                if (gs.Role != PlayerRole.Goalie)
-                {
-                    gs.Role = PlayerRole.Goalie;
-                    playerBody.Player.GameState.Value = gs;
-                }
+                if (playerBody.Player.Role != PlayerRole.Goalie)
+                    playerBody.Player.Server_SetGameState(role: PlayerRole.Goalie);
             }
         }
 
-        [HarmonyPatch(typeof(ReplayRecorder), nameof(ReplayRecorder.Server_AddPlayerSpawnedEvent))]
+        [HarmonyPatch(typeof(ReplayRecorder), "Server_AddPlayerSpawnedEvent")]
         public static class FixReplayPlayerSpawnedRolePatch
         {
             [HarmonyPrefix]
@@ -801,12 +899,8 @@ namespace MaxPractice
             {
                 if (player == null) return;
                 if (!IsAIGoalieClientId(player.OwnerClientId)) return;
-                var gs = player.GameState.Value;
-                if (gs.Role != PlayerRole.Goalie)
-                {
-                    gs.Role = PlayerRole.Goalie;
-                    player.GameState.Value = gs;
-                }
+                if (player.Role != PlayerRole.Goalie)
+                    player.Server_SetGameState(role: PlayerRole.Goalie);
             }
         }
 
@@ -822,6 +916,8 @@ namespace MaxPractice
                 if (isProcessing) return;
                 if (role != PlayerRole.Goalie) return;
                 if (__instance == null || IsAIGoalie(__instance)) return;
+                // A replay ghost of a goalie is not a human taking the net.
+                if (__instance.IsReplay) return;
 
                 PlayerTeam team = __instance.Team;
                 if (team == PlayerTeam.Red && RedAIGoalie != null) DespawnAIGoalie(PlayerTeam.Red);
@@ -836,8 +932,9 @@ namespace MaxPractice
         /// consume real player slots. NetworkObject.Despawn doesn't remove the entry from
         /// ConnectedClientsList (there's no transport connection to close), so slots stay consumed
         /// after we despawn — until the server restarts.
+        /// (GetConnectionRejectionCode is private now, hence the string name.)
         /// </summary>
-        [HarmonyPatch(typeof(ConnectionApprovalManager), nameof(ConnectionApprovalManager.GetConnectionRejectionCode))]
+        [HarmonyPatch(typeof(ConnectionApprovalManager), "GetConnectionRejectionCode")]
         public static class FixServerFullCountPatch
         {
             [HarmonyPostfix]
@@ -855,62 +952,13 @@ namespace MaxPractice
             }
         }
 
-        /// <summary>
-        /// The puck's last-touched list with every fake player's entry removed, or the same
-        /// list back when it holds none.
-        ///
-        /// Same shape and the same reasoning as <see cref="WithoutFakePlayers"/>: this sits on
-        /// a collision path, so it counts before it allocates and returns the original list
-        /// untouched in the common case where no dummy has touched the puck. The previous
-        /// `.Where(...).ToList()` rebuilt the list on every call that got past the
-        /// FakePlayers.Count gate, allocating a closure and an iterator with it.
-        /// </summary>
-        private static List<KeyValuePair<Player, float>> WithoutFakeTouches(List<KeyValuePair<Player, float>> source)
-        {
-            if (source == null) return null;
-
-            var fakes = MaxPracticePlugin.FakePlayers;
-
-            int drop = 0;
-            for (int i = 0; i < source.Count; i++)
-                if (fakes.Contains(source[i].Key)) drop++;
-
-            if (drop == 0) return source;
-
-            var filtered = new List<KeyValuePair<Player, float>>(source.Count - drop);
-            for (int i = 0; i < source.Count; i++)
-            {
-                if (!fakes.Contains(source[i].Key)) filtered.Add(source[i]);
-            }
-            return filtered;
-        }
-
-        /// <summary>
-        /// Strip every fake player (goalies + traffic + passers) from the puck's
-        /// last-touched list. Otherwise a traffic dummy bumping a puck would steal
-        /// the "last touch" credit and break goal/assist attribution.
-        /// </summary>
-        [HarmonyPatch(typeof(Puck), nameof(Puck.GetPlayerCollisions))]
-        public static class FilterAIGoalieFromCollisionsPatch
-        {
-            [HarmonyPostfix]
-            public static void Postfix(ref List<KeyValuePair<Player, float>> __result)
-            {
-                if (MaxPracticePlugin.FakePlayers.Count == 0) return;
-                __result = WithoutFakeTouches(__result);
-            }
-        }
-
-        [HarmonyPatch(typeof(Puck), nameof(Puck.GetPlayerCollisionsByTeam))]
-        public static class FilterAIGoalieFromCollisionsByTeamPatch
-        {
-            [HarmonyPostfix]
-            public static void Postfix(ref List<KeyValuePair<Player, float>> __result)
-            {
-                if (MaxPracticePlugin.FakePlayers.Count == 0) return;
-                __result = WithoutFakeTouches(__result);
-            }
-        }
+        // Goal and assist attribution: the old Puck.GetPlayerCollisions /
+        // GetPlayerCollisionsByTeam postfixes that stripped fake players from the puck's
+        // last-touched list have no target any more - the list is gone. The game credits
+        // goals from GoalCreditTracker, which drops any toucher whose steam id does not
+        // resolve through PlayerRegistry.GetPlayerBySteamId; ExcludeFromPlayerLookupPatch
+        // above makes that lookup miss for fakes, which has the same effect. This mod's
+        // own touch history (Game.GetPlayerCollisions) never records a fake to begin with.
     }
 
     /// <summary>

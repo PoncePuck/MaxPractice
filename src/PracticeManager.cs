@@ -23,65 +23,37 @@ public class PracticeManager : MonoBehaviour
 
     void Start()
     {
-        // Listen for when a player claims a position to instantly remove dummy if needed
-        try
-        {
-            EventManager.AddEventListener("Event_OnPlayerPositionClaimedByChanged", OnPlayerPositionClaimed);
-            EventManager.AddEventListener("Event_Everyone_OnPlayerPositionClaimedByPlayerChanged", OnPlayerPositionClaimed);
-            Debug.Log("[MaxPractice] Added position claim listener");
-        }
-        catch (Exception) { }
-        
-        // Listen for game phase changes to cleanup dummies immediately
-        try
-        {
-            EventManager.AddEventListener("Event_OnGamePhaseChanged", OnGamePhaseChanged);
-            EventManager.AddEventListener("Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
-            Debug.Log("[MaxPractice] Added game phase listener");
-        }
-        catch (Exception) { }
-        
-        // Listen for player disconnect to cleanup their traffic/passers
-        try
-        {
-            EventManager.AddEventListener("Event_OnClientDisconnected", OnClientDisconnected);
-            EventManager.AddEventListener("Event_Everyone_OnClientDisconnected", OnClientDisconnected);
-            Debug.Log("[MaxPractice] Added client disconnect listener");
-        }
-        catch (Exception) { }
+        // The game's event bus is typed now: one record struct per event, subscribed by
+        // type. The old string-keyed AddEventListener("Event_...", Dictionary) is gone.
+        // Each subscription is isolated so one missing event cannot take out the others.
+
+        // A player claiming or leaving a position - remove the dummy holding the slot.
+        try { EventManager.Subscribe<PlayerPositionClaimedByPlayerChanged>(OnPlayerPositionClaimed); }
+        catch (Exception ex) { Debug.LogWarning($"[MaxPractice] Position claim listener not added: {ex.Message}"); }
+
+        // Game phase changes - clean up warmup features the moment warmup ends.
+        try { EventManager.Subscribe<GameStateChanged>(OnGamePhaseChanged); }
+        catch (Exception ex) { Debug.LogWarning($"[MaxPractice] Game phase listener not added: {ex.Message}"); }
+
+        // A client dropping - clean up their traffic, passers and props.
+        try { EventManager.Subscribe<ClientDisconnectedFromServer>(OnClientDisconnected); }
+        catch (Exception ex) { Debug.LogWarning($"[MaxPractice] Client disconnect listener not added: {ex.Message}"); }
     }
 
     void OnDestroy()
     {
-        try
-        {
-            EventManager.RemoveEventListener("Event_OnPlayerPositionClaimedByChanged", OnPlayerPositionClaimed);
-            EventManager.RemoveEventListener("Event_Everyone_OnPlayerPositionClaimedByPlayerChanged", OnPlayerPositionClaimed);
-        }
-        catch (Exception) { }
-        
-        try
-        {
-            EventManager.RemoveEventListener("Event_OnGamePhaseChanged", OnGamePhaseChanged);
-            EventManager.RemoveEventListener("Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
-        }
-        catch (Exception) { }
-        
-        try
-        {
-            EventManager.RemoveEventListener("Event_OnClientDisconnected", OnClientDisconnected);
-            EventManager.RemoveEventListener("Event_Everyone_OnClientDisconnected", OnClientDisconnected);
-        }
-        catch (Exception) { }
+        try { EventManager.Unsubscribe<PlayerPositionClaimedByPlayerChanged>(OnPlayerPositionClaimed); } catch (Exception) { }
+        try { EventManager.Unsubscribe<GameStateChanged>(OnGamePhaseChanged); } catch (Exception) { }
+        try { EventManager.Unsubscribe<ClientDisconnectedFromServer>(OnClientDisconnected); } catch (Exception) { }
     }
     
-    private void OnClientDisconnected(Dictionary<string, object> message)
+    private void OnClientDisconnected(ClientDisconnectedFromServer message)
     {
         try
         {
             if (!NetworkManager.Singleton.IsServer) return;
             
-            ulong clientId = (ulong)message["clientId"];
+            ulong clientId = message.ClientId;
 
             // Keyed by client id alone, so they run first and unconditionally.
             //
@@ -97,7 +69,7 @@ public class PracticeManager : MonoBehaviour
             // OwnerClientId, so when the Player has gone and we cannot ask, clientId is not a
             // guess - it is the value those entries were most likely written with.
             ulong steamId = clientId;
-            var playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            var playerManager = Game.Players;
             var player = playerManager != null ? playerManager.GetPlayerByClientId(clientId) : null;
             if (player != null)
             {
@@ -121,21 +93,15 @@ public class PracticeManager : MonoBehaviour
         catch (Exception) { }
     }
 
-    private void OnPlayerPositionClaimed(Dictionary<string, object> message)
+    private void OnPlayerPositionClaimed(PlayerPositionClaimedByPlayerChanged message)
     {
         try
         {
             if (!NetworkManager.Singleton.IsServer) return;
             
-            var playerPosition = message.ContainsKey("playerPosition")
-                ? message["playerPosition"] as PlayerPosition
-                : null;
-            var oldClaimedBy = message.ContainsKey("oldClaimedBy")
-                ? message["oldClaimedBy"] as Player
-                : (message.ContainsKey("oldClaimedByPlayer") ? message["oldClaimedByPlayer"] as Player : null);
-            var newClaimedBy = message.ContainsKey("newClaimedBy")
-                ? message["newClaimedBy"] as Player
-                : (message.ContainsKey("newClaimedByPlayer") ? message["newClaimedByPlayer"] as Player : null);
+            PlayerPosition playerPosition = message.PlayerPosition;
+            Player oldClaimedBy = message.OldClaimedByPlayer;
+            Player newClaimedBy = message.NewClaimedByPlayer;
             
             if (playerPosition == null) return;
             
@@ -182,29 +148,18 @@ public class PracticeManager : MonoBehaviour
         catch (Exception) { }
     }
 
-    private void OnGamePhaseChanged(Dictionary<string, object> message)
+    private void OnGamePhaseChanged(GameStateChanged message)
     {
         try
         {
             if (!NetworkManager.Singleton.IsServer) return;
             
-            GamePhase newPhase;
-            GamePhase oldPhase;
+            GamePhase newPhase = message.NewGameState.Phase;
+            GamePhase oldPhase = message.OldGameState.Phase;
 
-            if (message.ContainsKey("newGamePhase") && message.ContainsKey("oldGamePhase"))
-            {
-                newPhase = (GamePhase)message["newGamePhase"];
-                oldPhase = (GamePhase)message["oldGamePhase"];
-            }
-            else if (message.ContainsKey("newGameState") && message.ContainsKey("oldGameState"))
-            {
-                newPhase = ((GameState)message["newGameState"]).Phase;
-                oldPhase = ((GameState)message["oldGameState"]).Phase;
-            }
-            else
-            {
-                return;
-            }
+            // GameStateChanged fires for every change to the replicated state - each
+            // clock tick included - not only for a phase turn-over.
+            if (newPhase == oldPhase) return;
             
             // If leaving warmup, cleanup warmup features (but goalie AI can persist based on config)
             if (oldPhase == GamePhase.Warmup && newPhase != GamePhase.Warmup)
@@ -325,7 +280,7 @@ public class PracticeManager : MonoBehaviour
         GoalieVote.Tick();
 
         // Notify the goalie AI manager of phase changes so it can run intermission/sad/teleport hooks.
-        var gmPhase = NetworkBehaviourSingleton<GameManager>.Instance;
+        var gmPhase = Game.GameManager;
         if (gmPhase != null) GoalieAIManager.NotifyPhase(gmPhase.Phase);
 
         // These two carry their own intervals and so have to be sampled every frame to
@@ -353,7 +308,7 @@ public class PracticeManager : MonoBehaviour
         if (Time.realtimeSinceStartup < nextCheckTime) return;
         nextCheckTime = Time.realtimeSinceStartup + 10f;
 
-        var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+        var gm = Game.GameManager;
         if (gm != null)
         {
             if (lastPhase != gm.Phase)
@@ -417,7 +372,7 @@ public class PracticeManager : MonoBehaviour
         // has no phase check of its own - it only ends on its 120 s timer - so leaving it
         // running kept firing pucks through the crease all through the faceoff and live
         // play, and the stale entry made the player's next /tipprac read as "stop".
-        var gameMgr = NetworkBehaviourSingleton<GameManager>.Instance;
+        var gameMgr = Game.GameManager;
         foreach (var kv in MaxPracticePlugin.ActiveShooterSessions)
         {
             if (gameMgr != null)
@@ -493,7 +448,7 @@ public class PracticeManager : MonoBehaviour
         var nm = NetworkManager.Singleton;
         if (nm == null) return;
         
-        var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+        var gm = Game.GameManager;
         if (gm == null) return;
         
         // Don't check during replay phase

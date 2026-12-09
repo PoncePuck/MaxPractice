@@ -432,7 +432,7 @@ namespace MaxPractice
             var nm = NetworkManager.Singleton;
             if (nm == null || !nm.IsServer) return;
 
-            var pm = MonoBehaviourSingleton<PlayerManager>.Instance;
+            var pm = Game.Players;
             var connected = nm.ConnectedClientsIds;
             if (pm == null || connected == null) return;
 
@@ -559,7 +559,7 @@ namespace MaxPractice
                 return false;
             }
 
-            var pm = MonoBehaviourSingleton<PlayerManager>.Instance;
+            var pm = Game.Players;
             Player player = pm != null ? pm.GetPlayerByClientId(clientId) : null;
             if (player == null)
             {
@@ -620,7 +620,7 @@ namespace MaxPractice
 
             try
             {
-                body.Server_Teleport(destination, body.transform.rotation);
+                Game.Teleport(body, destination, body.transform.rotation);
             }
             catch (Exception ex)
             {
@@ -760,7 +760,7 @@ namespace MaxPractice
 
             _clientSheet.Clear();
 
-            var pm = MonoBehaviourSingleton<PlayerManager>.Instance;
+            var pm = Game.Players;
             if (pm == null) return;
 
             var connected = nm.ConnectedClientsIds;

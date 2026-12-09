@@ -177,7 +177,9 @@ namespace MaxPractice
 
         private enum UiTab { Actions, Commands, Server }
 
-        private UITK.UIDocument _doc;
+        // The game UI root the panel was built under. UIManager replaces it when the UI
+        // reloads, which orphans everything we added to the old one.
+        private UITK.VisualElement _root;
         private UITK.VisualElement _panel;
         private UITK.VisualElement _backdrop;
         private UITK.ScrollView _actionsBody;
@@ -235,9 +237,9 @@ namespace MaxPractice
         /// <summary>
         /// True while the panel is up and therefore owns the keyboard.
         ///
-        /// Static because the thing that needs to read it is a Harmony prefix on
-        /// UIManager's chat-open input callbacks (see <see cref="MenuInputBlock"/>),
-        /// which has no route to this instance. Kept in lockstep with
+        /// Static because the thing that needs to read it is <see cref="MenuInputBlock"/>,
+        /// the UIView that stands in for this panel in the game's view list and so
+        /// decides whether the mouse is required, game input is blocked and Esc is taken. Kept in lockstep with
         /// <c>_isVisible</c> by <see cref="ShowUI"/> / <see cref="HideUI"/>, and
         /// force-cleared in <see cref="OnDestroy"/> so a mod reload can't strand the
         /// game with chat permanently blocked.
@@ -247,8 +249,6 @@ namespace MaxPractice
         private bool _savedCursorState;
         private CursorLockMode _prevLockState = CursorLockMode.None;
         private bool _prevCursorVisible;
-        private bool _savedMouseRequired;
-        private bool _prevIsMouseRequired;
 
         private bool _isCapturing;
         private UITK.Button _captureButton;
@@ -282,12 +282,9 @@ namespace MaxPractice
             // panel on screen to explain why.
             MenuOwnsKeyboard = false;
 
-            // Same deal as HideUI: once the game has recomputed, replaying the lock state we
-            // captured at ShowUI would undo it. That matters most here - being destroyed
-            // usually means the mod was disabled or the session ended, i.e. exactly when the
-            // requirement has changed since we opened.
-            if (RestorePlayerInput()) _savedCursorState = false;
-            else RestoreCursor();
+            // No-op when the game owns the cursor (see ShowUI): with MenuOwnsKeyboard
+            // cleared, MenuInputBlock stops capturing and the game recomputes on its own.
+            RestoreCursor();
 
             if (_backdrop != null) _backdrop.RemoveFromHierarchy();
             if (_panel != null) _panel.RemoveFromHierarchy();
@@ -301,16 +298,26 @@ namespace MaxPractice
 
         private void ShowUI()
         {
+            DiscardOrphanedUI();
             if (_panel == null) CreateUI();
             if (_panel == null) return;
 
-            _prevLockState = UnityEngine.Cursor.lockState;
-            _prevCursorVisible = UnityEngine.Cursor.visible;
-            _savedCursorState = true;
-            UnityEngine.Cursor.lockState = CursorLockMode.None;
-            UnityEngine.Cursor.visible = true;
-
-            SuppressPlayerInput();
+            // Mouse and input capture are the game's job now: MenuInputBlock is a
+            // registered UIView that reports itself visible while MenuOwnsKeyboard is set
+            // (below), and UIManager derives "mouse required / game input blocked" from
+            // that every frame. ApplicationManager then shows the cursor, and locks it
+            // again by itself once we close - unless another view still wants it.
+            //
+            // Only if that view never got attached do we fall back to driving the cursor
+            // by hand, remembering what to put back.
+            if (!MenuInputBlock.IsAttached)
+            {
+                _prevLockState = UnityEngine.Cursor.lockState;
+                _prevCursorVisible = UnityEngine.Cursor.visible;
+                _savedCursorState = true;
+                UnityEngine.Cursor.lockState = CursorLockMode.None;
+                UnityEngine.Cursor.visible = true;
+            }
 
             // Rebuild on open: the config can be reloaded between visits, and the
             // enabled/disabled state is baked into the rows and tiles.
@@ -351,100 +358,36 @@ namespace MaxPractice
             _isVisible = false;
             MenuOwnsKeyboard = false;
 
-            // When the game recomputed the requirement it also drives the cursor through
-            // ApplicationManager.Event_OnUIStateChanged, so replaying our captured lock
-            // state on top would re-hide the cursor over whatever it just opened.
-            bool gameOwnsCursor = RestorePlayerInput();
-            if (gameOwnsCursor) _savedCursorState = false;
-            else RestoreCursor();
+            // Nothing to hand back when the game owns the cursor: MenuInputBlock stops
+            // capturing now that MenuOwnsKeyboard is clear, and the game re-derives the
+            // mouse requirement from whatever views are still up. That is also what makes
+            // Esc safe - if the pause menu opened in the same frame it keeps the cursor.
+            RestoreCursor();
         }
 
         /// <summary>
-        /// Tell the game a menu wants the mouse, so skating input stops while the
-        /// panel is up. Without it you steer the player through the menu.
+        /// Drop a panel that was built under a UI root the game has since replaced.
+        /// UIManager swaps RootVisualElement when its UI reloads; our elements stay parented
+        /// to the old tree, so they would "show" without ever being drawn. Clearing _panel
+        /// makes the next ShowUI build a fresh one under the live root.
         /// </summary>
-        private void SuppressPlayerInput()
+        private void DiscardOrphanedUI()
         {
-            try
-            {
-                _prevIsMouseRequired = GlobalStateManager.UIState.IsMouseRequired;
-                _savedMouseRequired = true;
-                if (!_prevIsMouseRequired)
-                    GlobalStateManager.SetUIState(new Dictionary<string, object> { { "isMouseRequired", true } });
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[MaxPractice] SuppressPlayerInput failed: " + e.Message);
-            }
-        }
+            if (_panel == null) return;
 
-        /// <summary>
-        /// Hand the mouse back — by asking the game to recompute it, not by replaying the
-        /// value we captured on open.
-        ///
-        /// Esc reaches both of us. The Input System dispatches PauseAction (and so
-        /// UIManager.OnPauseActionPerformed -> PauseMenu.Show() -> CheckMouseRequirement,
-        /// which sets isMouseRequired = true) in the input update that runs BEFORE
-        /// MonoBehaviour.Update - that is the same reason escapeKey.wasPressedThisFrame is
-        /// true for us at all. Writing our remembered false back over that left the pause
-        /// menu up with a hidden, locked cursor and input routed to the skater, so you had
-        /// to blind-press Esc a second time.
-        ///
-        /// Recomputing is also order-independent: if the game shows the pause menu after
-        /// us instead, its own visibility change recomputes again and still wins.
-        /// </summary>
-        /// <returns>true when the game recomputed and now owns the mouse/cursor state.</returns>
-        private bool RestorePlayerInput()
-        {
-            if (!_savedMouseRequired) return false;
-            _savedMouseRequired = false;
-            try
-            {
-                if (TryGameRecomputeMouseRequirement()) return true;
-                GlobalStateManager.SetUIState(new Dictionary<string, object> { { "isMouseRequired", _prevIsMouseRequired } });
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[MaxPractice] RestorePlayerInput failed: " + e.Message);
-            }
-            return false;
-        }
+            UITK.VisualElement liveRoot = null;
+            try { liveRoot = Game.UIManager != null ? Game.UIManager.RootVisualElement : null; }
+            catch { }
 
-        private static System.Reflection.MethodInfo _checkMouseRequirement;
-        private static bool _checkMouseRequirementResolved;
+            bool orphaned = _panel.panel == null || (liveRoot != null && !ReferenceEquals(liveRoot, _root));
+            if (!orphaned) return;
 
-        /// <summary>
-        /// Invoke the game's own mouse-requirement recompute. Private on UIManager, hence
-        /// the reflection; returns false if the game ever drops it, so the caller can fall
-        /// back to the remembered value.
-        /// </summary>
-        private static bool TryGameRecomputeMouseRequirement()
-        {
-            if (!_checkMouseRequirementResolved)
-            {
-                _checkMouseRequirementResolved = true;
-                try
-                {
-                    _checkMouseRequirement = typeof(UIManager).GetMethod(
-                        "CheckMouseRequirement",
-                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
-                        System.Reflection.BindingFlags.NonPublic,
-                        null, Type.EmptyTypes, null);
-                }
-                catch { _checkMouseRequirement = null; }
-
-                if (_checkMouseRequirement == null)
-                    Debug.LogWarning("[MaxPractice] UIManager.CheckMouseRequirement not found; " +
-                                     "falling back to restoring the captured mouse state.");
-            }
-
-            if (_checkMouseRequirement == null) return false;
-
-            var mgr = MonoBehaviourSingleton<UIManager>.Instance;
-            if (mgr == null) return false;
-
-            _checkMouseRequirement.Invoke(mgr, null);
-            return true;
+            try { _backdrop?.RemoveFromHierarchy(); } catch { }
+            try { _panel.RemoveFromHierarchy(); } catch { }
+            _backdrop = null;
+            _panel = null;
+            _root = null;
+            _bindStrips.Clear();
         }
 
         private void RestoreCursor()
@@ -470,6 +413,17 @@ namespace MaxPractice
             }
 
             if (!_isVisible) return;
+
+            // The game replaced its UI root while we were open: the panel is gone from
+            // the screen but would still be holding the mouse and the keyboard.
+            if (_panel == null || _panel.panel == null)
+            {
+                if (_isCapturing) CancelCapture();
+                _isVisible = false;
+                MenuOwnsKeyboard = false;
+                RestoreCursor();
+                return;
+            }
 
             var kb = Keyboard.current;
             if (kb == null && !_isCapturing) return;
@@ -555,10 +509,13 @@ namespace MaxPractice
         {
             try
             {
-                var uiMgr = FindFirstObjectByType<UIManager>(FindObjectsInactive.Include);
-                _doc = uiMgr != null ? uiMgr.UIDocument : FindFirstObjectByType<UITK.UIDocument>(FindObjectsInactive.Include);
-                var root = _doc != null ? _doc.rootVisualElement : null;
+                // UIManager renders through a PanelRenderer now and publishes the root it
+                // was handed; there is no UIDocument to go through. Null until the game's
+                // UI has loaded - ShowUI simply tries again on the next F3.
+                var uiMgr = Game.UIManager;
+                var root = uiMgr != null ? uiMgr.RootVisualElement : null;
                 if (root == null) return;
+                _root = root;
 
                 _backdrop = new UITK.VisualElement { name = "MaxPractice_Backdrop" };
                 _backdrop.style.position = UITK.Position.Absolute;
@@ -1753,7 +1710,7 @@ namespace MaxPractice
             if (_uiFont != null) return _uiFont;
             try
             {
-                var uiManager = MonoBehaviourSingleton<UIManager>.Instance;
+                var uiManager = Game.UIManager;
                 var textSettings = (uiManager != null && uiManager.PanelSettings != null)
                     ? uiManager.PanelSettings.textSettings : null;
                 if (textSettings != null && textSettings.defaultFontAsset != null)
@@ -2043,11 +2000,28 @@ namespace MaxPractice
         // Chat
         // ------------------------------------------------------------------
 
+        // UIManager no longer exposes its views; the chat is found once and cached. A
+        // destroyed UIChat compares equal to null, which sends us looking again.
+        private static UIChat _gameChat;
+        private static float _nextChatLookup;
+        private static System.Reflection.MethodInfo _chatStopInput;
+        private static bool _chatStopInputResolved;
+
+        private static UIChat GameChat()
+        {
+            if (_gameChat != null) return _gameChat;
+            if (Time.unscaledTime < _nextChatLookup) return null;
+
+            _nextChatLookup = Time.unscaledTime + 1f;
+            _gameChat = FindAnyObjectByType<UIChat>(FindObjectsInactive.Include);
+            return _gameChat;
+        }
+
         private static bool IsChatOpen()
         {
             try
             {
-                var chat = MonoBehaviourSingleton<UIManager>.Instance?.Chat;
+                var chat = GameChat();
                 if (chat != null && chat.IsFocused) return true;
             }
             catch { }
@@ -2057,27 +2031,41 @@ namespace MaxPractice
         /// <summary>
         /// Drop the game's chat input if it is focused, and give the keyboard back to the
         /// panel. StopInput is UIChat's own close path - the same one its Esc and submit
-        /// handlers use - so it tears down the text field and the message-expiry tweens the
-        /// way the game expects, rather than us hiding a still-focused field.
+        /// handlers use - so it tears down the text field the way the game expects,
+        /// rather than us hiding a still-focused field. It is private, hence the lookup.
         /// </summary>
         private static void CloseGameChat()
         {
             try
             {
-                var chat = MonoBehaviourSingleton<UIManager>.Instance?.Chat;
-                if (chat != null && chat.IsFocused) chat.StopInput();
+                var chat = GameChat();
+                if (chat == null || !chat.IsFocused) return;
+
+                if (!_chatStopInputResolved)
+                {
+                    _chatStopInputResolved = true;
+                    _chatStopInput = HarmonyLib.AccessTools.Method(typeof(UIChat), "StopInput", Type.EmptyTypes);
+                    if (_chatStopInput == null)
+                        Debug.LogWarning("[MaxPractice] UIChat.StopInput not found; an already-open chat " +
+                                         "will stay open over the F3 panel.");
+                }
+
+                _chatStopInput?.Invoke(chat, null);
             }
             catch { }
         }
 
+        /// <summary>
+        /// Send a chat line as the local player. This is the request the chat box itself
+        /// raises on submit; ChatManager answers it by trimming the text and sending the
+        /// RPC. (ChatManager.Client_SendChatMessage is private now.)
+        /// </summary>
         private static void TrySendChat(string text)
         {
             if (string.IsNullOrEmpty(text)) return;
             try
             {
-                var chatMgr = NetworkBehaviourSingleton<ChatManager>.Instance;
-                if (chatMgr != null)
-                    chatMgr.Client_SendChatMessage(text, false, false);
+                EventManager.Trigger(new ChatMessageSendRequested(text, false));
             }
             catch { }
         }

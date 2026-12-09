@@ -18,22 +18,21 @@
 //      existing comment about brand-new fakes needing to survive one lookup is the same
 //      hazard seen from the server end.
 //
-// So the count and the rows get fixed where they are actually rendered, which touches
-// nothing else. The row half matters on the host too: UIScoreboardController takes the
-// Player straight out of the event payload rather than from GetPlayers, so AddPlayer is
-// called for a bot regardless of what GetPlayers returns. The existing patches were only
-// ever fixing the header count, never the rows.
+// So the scoreboard gets its own filter, scoped to the one method that draws it.
 //
-// Verified against the shipped metadata for the current build:
+// On the current build UIScoreboard no longer has AddPlayer/StyleServer entry points to
+// intercept. It is a retained view: any player event marks it dirty, and Render() then
+// does
 //
-//   - UIScoreboard.AddPlayer is the only thing that ever creates a row, and its only
-//     caller is UIScoreboardController.Event_Everyone_OnPlayerAdded. Blocking it is
-//     enough on its own.
-//   - StylePlayer, UpdatePlayerPing and RemovePlayer all test playerVisualElementMap
-//     before touching it and return early when the row is absent, so a blocked player
-//     cannot throw its way through them later. They need no patch.
-//   - All three StyleServer call sites pass PlayerManager.GetPlayers(false).Count, and
-//     StyleServer renders it as "{0}/{1}" against Server.MaxPlayers.
+//     IReadOnlyList<Player> players = PlayerRegistry.GetPlayers();
+//     playerRows.Reconcile(players);
+//     playerRows.Sort(comparePlayers);
+//     StyleServer(GlobalStateManager.Server, players.Count);
+//
+// so the rows and the "3/12" header both come from that single GetPlayers() call. We
+// raise a flag for the duration of Render() and, while it is up, a GetPlayers postfix
+// drops every fake player using the client-safe detector. Outside Render() the postfix
+// does nothing, which keeps the by-id hazard from point 2 out of the picture.
 
 using System;
 using System.Collections.Generic;
@@ -60,86 +59,70 @@ namespace MaxPractice
             catch { return false; }
         }
 
-        /// <summary>
-        /// How many bots are still inside the count the caller just measured.
-        ///
-        /// Deliberately re-measured through GetPlayers rather than assumed: our own
-        /// GetPlayers postfix has already removed them on a host, so counting the list as
-        /// the caller sees it returns 0 there and the real number on a client. That is
-        /// what keeps this from double-subtracting on the host without having to branch
-        /// on IsServer - which would be the wrong test anyway, since what matters is
-        /// whether the postfix had a populated FakePlayers set to work with.
-        /// </summary>
-        internal static int StillCounted()
+        /// <summary>True only while UIScoreboard.Render() is on the stack.</summary>
+        internal static bool Rendering;
+
+        internal static void Warn(Exception ex)
         {
-            try
-            {
-                if (!ConfigManager.Config.HideAIFromScoreboard) return 0;
-
-                var pm = MonoBehaviourSingleton<PlayerManager>.Instance;
-                if (pm == null) return 0;
-
-                List<Player> players = pm.GetPlayers(false);
-                if (players == null) return 0;
-
-                int hidden = 0;
-                for (int i = 0; i < players.Count; i++)
-                    if (ShouldHide(players[i])) hidden++;
-
-                return hidden;
-            }
-            catch (Exception ex)
-            {
-                if (!_warned)
-                {
-                    _warned = true;
-                    Debug.LogWarning($"[MaxPractice] Could not adjust the scoreboard player count: {ex.Message}");
-                }
-                return 0;
-            }
+            if (_warned) return;
+            _warned = true;
+            Debug.LogWarning($"[MaxPractice] Could not filter the scoreboard: {ex.Message}");
         }
     }
 
-    /// <summary>Never build a scoreboard row for a bot.</summary>
-    [HarmonyPatch(typeof(UIScoreboard), nameof(UIScoreboard.AddPlayer))]
-    internal static class ScoreboardAddPlayerPatch
+    /// <summary>Mark the span of a scoreboard redraw.</summary>
+    [HarmonyPatch(typeof(UIScoreboard), "Render")]
+    internal static class ScoreboardRenderPatch
     {
         internal static bool Prepare()
         {
-            if (AccessTools.Method(typeof(UIScoreboard), nameof(UIScoreboard.AddPlayer)) != null) return true;
+            if (AccessTools.DeclaredMethod(typeof(UIScoreboard), "Render") != null) return true;
 
-            Debug.LogWarning("[MaxPractice] UIScoreboard.AddPlayer not found — AI goalies and traffic " +
+            Debug.LogWarning("[MaxPractice] UIScoreboard.Render not found — AI goalies and traffic " +
                              "dummies will be listed on the scoreboard as players.");
             return false;
         }
 
-        private static bool Prefix(Player player)
-        {
-            return !ScoreboardFilter.ShouldHide(player);
-        }
+        private static void Prefix() => ScoreboardFilter.Rendering = true;
+
+        // Finalizer rather than postfix: a throw inside Render must not leave the flag up,
+        // or every later GetPlayers() call in the process would be filtered.
+        private static void Finalizer() => ScoreboardFilter.Rendering = false;
     }
 
     /// <summary>
-    /// Take the bots back off the header count, so "3/12" matches the three rows above it.
+    /// While the scoreboard is drawing, hand it a roster without the bots. Both the rows
+    /// and the header count are derived from this one list.
     /// </summary>
-    [HarmonyPatch(typeof(UIScoreboard), nameof(UIScoreboard.StyleServer))]
-    internal static class ScoreboardStyleServerPatch
+    [HarmonyPatch(typeof(PlayerRegistry), nameof(PlayerRegistry.GetPlayers))]
+    internal static class ScoreboardRosterPatch
     {
-        internal static bool Prepare()
+        // Run after GoalieAIManager's server-side filter so we only pay for what is left.
+        [HarmonyPriority(Priority.Low)]
+        private static void Postfix(ref IReadOnlyList<Player> __result)
         {
-            if (AccessTools.Method(typeof(UIScoreboard), nameof(UIScoreboard.StyleServer)) != null) return true;
+            if (!ScoreboardFilter.Rendering || __result == null) return;
 
-            Debug.LogWarning("[MaxPractice] UIScoreboard.StyleServer not found — the scoreboard player " +
-                             "count will include AI goalies and traffic dummies.");
-            return false;
-        }
+            try
+            {
+                int hidden = 0;
+                for (int i = 0; i < __result.Count; i++)
+                    if (ScoreboardFilter.ShouldHide(__result[i])) hidden++;
 
-        private static void Prefix(ref int playerCount)
-        {
-            int hidden = ScoreboardFilter.StillCounted();
-            if (hidden <= 0) return;
+                if (hidden == 0) return;
 
-            playerCount = Mathf.Max(0, playerCount - hidden);
+                var visible = new List<Player>(__result.Count - hidden);
+                for (int i = 0; i < __result.Count; i++)
+                {
+                    Player player = __result[i];
+                    if (!ScoreboardFilter.ShouldHide(player)) visible.Add(player);
+                }
+                __result = visible;
+            }
+            catch (Exception ex)
+            {
+                ScoreboardFilter.Warn(ex);
+            }
         }
     }
 }

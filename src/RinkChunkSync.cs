@@ -103,7 +103,7 @@ namespace MaxPractice
         private static ushort _encodeTick;
         private static ushort _decodeTick;
 
-        private static Action<Dictionary<string, object>> _despawnListener;
+        private static Action<SynchronizedObjectDespawned> _despawnListener;
         private static bool _despawnListenerBound;
 
         internal static bool ServerActive => _serverActive;
@@ -340,8 +340,8 @@ namespace MaxPractice
 
             try
             {
-                _despawnListener = _despawnListener ?? new Action<Dictionary<string, object>>(OnObjectDespawned);
-                EventManager.AddEventListener("Event_Everyone_OnSynchronizedObjectDespawned", _despawnListener);
+                _despawnListener = _despawnListener ?? new Action<SynchronizedObjectDespawned>(OnObjectDespawned);
+                EventManager.Subscribe(_despawnListener);
                 _despawnListenerBound = true;
             }
             catch (Exception ex)
@@ -354,18 +354,17 @@ namespace MaxPractice
         {
             if (!_despawnListenerBound) return;
 
-            try { EventManager.RemoveEventListener("Event_Everyone_OnSynchronizedObjectDespawned", _despawnListener); }
+            try { EventManager.Unsubscribe(_despawnListener); }
             catch { }
             _despawnListenerBound = false;
         }
 
-        private static void OnObjectDespawned(Dictionary<string, object> message)
+        private static void OnObjectDespawned(SynchronizedObjectDespawned message)
         {
             try
             {
-                if (message == null || !message.ContainsKey("synchronizedObject")) return;
-                if (message["synchronizedObject"] is SynchronizedObject obj)
-                    Forget((ushort)obj.NetworkObjectId);
+                SynchronizedObject obj = message.SynchronizedObject;
+                if (obj != null) Forget((ushort)obj.NetworkObjectId);
             }
             catch { }
         }
@@ -542,9 +541,9 @@ namespace MaxPractice
                 // The ranges come from SheetLayout.SyncRange*, which is where this repo
                 // records SynchronizedObjectData's POSITION_MIN/MAX_* literals - the game's
                 // own fields are not public, so they cannot be named here directly.
-                __result[i].X = NetworkingUtils.CompressFloatToShort(
+                __result[i].X = NetworkUtils.CompressFloatToShort(
                     world.x - origin.x, -SheetLayout.SyncRangeX, SheetLayout.SyncRangeX);
-                __result[i].Z = NetworkingUtils.CompressFloatToShort(
+                __result[i].Z = NetworkUtils.CompressFloatToShort(
                     world.z - origin.z, -SheetLayout.SyncRangeZ, SheetLayout.SyncRangeZ);
             }
         }
@@ -564,7 +563,7 @@ namespace MaxPractice
                 // behind: a switch that is about to apply must be reported as pending,
                 // not as already current.
                 ushort tick = _encodeTick;
-                SynchronizedObjectManager mgr = NetworkBehaviourSingleton<SynchronizedObjectManager>.Instance;
+                SynchronizedObjectManager mgr = Game.SynchronizedObjectManager;
                 if (mgr != null && _tickIdField != null)
                 {
                     try { tick = (ushort)_tickIdField.GetValue(mgr); }

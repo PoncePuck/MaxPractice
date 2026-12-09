@@ -56,8 +56,8 @@ namespace MaxPractice
         /// Rebuilt each pass into <see cref="_appliedNext"/> and swapped, which drops
         /// entries for despawned objects instead of leaking their instance ids.
         /// </summary>
-        private static Dictionary<int, bool> _applied = new Dictionary<int, bool>();
-        private static Dictionary<int, bool> _appliedNext = new Dictionary<int, bool>();
+        private static Dictionary<EntityId, bool> _applied = new Dictionary<EntityId, bool>();
+        private static Dictionary<EntityId, bool> _appliedNext = new Dictionary<EntityId, bool>();
 
         /// <summary>
         /// Renderers we switched off, holding whatever they were set to before. Restoring
@@ -132,7 +132,7 @@ namespace MaxPractice
                 GameObject go = _scratch[i];
                 if (go == null) continue;
 
-                int id = go.GetInstanceID();
+                EntityId id = go.GetEntityId();
                 bool suppress = RinkSheets.VisibleSheetFor(go.transform.position) != local;
                 _appliedNext[id] = suppress;
 
@@ -145,7 +145,7 @@ namespace MaxPractice
 
             // Swap rather than assign: the outgoing dictionary is reused as next pass's
             // buffer, so neither allocates after the first scan.
-            Dictionary<int, bool> spent = _applied;
+            Dictionary<EntityId, bool> spent = _applied;
             _applied = _appliedNext;
             _appliedNext = spent;
 
@@ -163,7 +163,7 @@ namespace MaxPractice
         /// </summary>
         private static void CollectMovers(List<GameObject> into)
         {
-            var pm = MonoBehaviourSingleton<PlayerManager>.Instance;
+            var pm = Game.Players;
             if (pm != null)
             {
                 List<Player> players = pm.GetPlayers(false);
@@ -174,7 +174,7 @@ namespace MaxPractice
                     AddPlayer(into, fake);
             }
 
-            var puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
+            var puckManager = Game.Pucks;
             if (puckManager == null) return;
 
             List<Puck> pucks = puckManager.GetPucks(false);

@@ -3,7 +3,7 @@
 A server-side practice mod for [Puck](https://store.steampowered.com/app/2994020/). Adds chat commands for save practice, stickhandling drills, puck spawning, traffic dummies, AI goalies, and more — all server-authored so clients only need the standard public mod.
 
 **Steam Workshop:** https://steamcommunity.com/sharedfiles/filedetails/?id=3646785422
-**Build target:** Puck b897
+**Build target:** Puck `beta` branch (the build that introduced the typed event bus, `PlayerRegistry` / `PuckRegistry`, and the `Puck.Core` / `Puck.UI` assemblies). Builds up to b1153 need the previous release.
 **Type:** Server-sided plugin (clients connecting to a modded server get it automatically via mod sync)
 
 ---
@@ -290,7 +290,7 @@ it. Does nothing when the mod isn't installed; `RinkSheetSceneryFollows: false` 
 Puck sends every networked position as a 16-bit value scaled by 655, so a coordinate past **±50 m on any axis** wraps around and the object desyncs. The arena rink is ~45 × 91.5 m, which only just fits that box — there is no room beside it for a second sheet. Hence two layouts:
 
 - **`vertical`** (default) — clones are stacked alternately *below and above* the arena rink, 40 m apart. X and Z never change, so every coordinate stays inside the vanilla envelope and the position-sync code is left completely untouched. Costs nothing and works against unmodded clients. The ±50 m ceiling is also the sheet limit: alternating uses the range on both sides, so 40 m spacing fits two clones and 20 m fits four. Each client draws only the sheet it's standing on, so a sheet overhead is never visible from the rink below it.
-- **`horizontal`** — clones sit on a grid beside the arena rink, like a real multi-sheet facility. Positions out there overflow the encoding, so the mod re-encodes them relative to a 32 m chunk grid and announces each object's chunk out of band. Sheet origins are snapped to that grid so the arena rink always lands in chunk (0,0) and encodes **byte-identically to vanilla** — an unmodded client still sees the main rink correctly, and only misreads players out on a clone. This is the more capable option and the riskier one: it patches the position-sync hot path.
+- **`horizontal`** — clones sit on a grid beside the arena rink, like a real multi-sheet facility. Positions out there overflow the encoding, so the mod re-encodes them relative to a 32 m chunk grid and announces each object's chunk out of band. Sheet origins are snapped to that grid so the arena rink always lands in chunk (0,0) and encodes **byte-identically to vanilla** — an unmodded client still sees the main rink correctly, and only misreads players out on a clone. This is the more capable option and the riskier one: it patches the position-sync hot path. **Not available on current game builds:** the netcode internals it patches were restructured, so `horizontal` logs a warning and falls back to `vertical`.
 
 ---
 
@@ -418,10 +418,24 @@ dotnet build MaxPractice.csproj
 
 The csproj auto-references every DLL in `<puck-install>/Puck_Data/Managed`, so the build is always against your installed Puck version. After a successful build, the DLL is copied to `<puck-install>/Plugins/MaxPractice/MaxPractice.dll` automatically by the `CopyToPuckPlugins` AfterBuild target.
 
+The game's plugin loader now looks inside the plugin folder for a `B<build number>` subfolder and loads the DLL from the highest one that is not newer than the running game. A plugin only counts as *compatible* when that number matches the game build exactly; otherwise a client has to force-enable it from the Mods screen (a dedicated server loads it anyway and logs a warning). To deploy straight into that folder, pass the number the game shows as `B<number>`:
+
+```
+dotnet build MaxPractice.csproj -p:GameBuild=<number>
+```
+
+`libs/Puck.dll` is a pinned snapshot of the game assembly the source was last ported against. Refresh it from `Puck_Data/Managed/Puck.dll` after a game update.
+
+### Porting notes
+
+Everything that knows how the game is laid out lives in `src/GameCompat.cs` (`Game.GameManager`, `Game.Players`, `Game.Pucks`, fake-player spawning, puck touch history, and the handful of private members the mod still has to write). When a game update breaks the build, start there.
+
+Harmony patch classes are applied one at a time (`MaxPracticePlugin.ApplyAttributePatches`), so a game method that gets renamed disables the one feature behind that patch and logs its name, instead of silently taking every later patch down with it. Check the log for `Patch class ... was not applied` after a game update.
+
 ### Target
 
 - **Framework:** .NET Framework 4.8
-- **Plugin interface:** `IPuckPlugin` (b323+, unchanged in b897)
+- **Plugin interface:** `IPuckPlugin` (b323+, unchanged on the beta branch)
 
 Plain `libs/` only contains a few non-game packages (SocketIO, Unity addons). Do **not** put game DLLs there — they'll shadow the live `Managed/` references and the mod will silently build against stale B202 APIs.
 
@@ -431,7 +445,7 @@ Plain `libs/` only contains a few non-game packages (SocketIO, Unity addons). Do
 
 The practice-sheet approach — cloning the level's rink templates, redrawing static-batched geometry through `Graphics.DrawMesh` submesh slices, and re-encoding positions against a chunk grid to survive the 16-bit position sync — was worked out first in [Puck-MultiSheet](https://github.com/Dalfan4Puck/Puck-MultiSheet) and [PuckLargeLevel](https://github.com/Jake-Porter/PuckLargeLevel). MaxPractice's implementation is its own, but the problems and their shapes came from reading those. Neither repo carries a licence file, so nothing was copied verbatim.
 
-The goalie AI was adapted from the [ToastersRinkSuite](https://github.com/) reference implementation. Behavior structure (butterfly/standing decision tree, idle fidgets, intermission behaviors, dash overshoot braking, look-RPC replication via `NetworkingUtils.CompressFloatToShort`) is ported 1:1 with b323+/b897 API adaptations and MaxPractice integration.
+The goalie AI was adapted from the [ToastersRinkSuite](https://github.com/) reference implementation. Behavior structure (butterfly/standing decision tree, idle fidgets, intermission behaviors, dash overshoot braking, look-RPC replication via `NetworkUtils.CompressFloatToShort`) is ported 1:1 with API adaptations for the current build and MaxPractice integration.
 
 ## Support
 
