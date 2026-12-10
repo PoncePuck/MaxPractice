@@ -834,15 +834,7 @@ namespace MaxPractice
 
                 try
                 {
-                    var nm = NetworkManager.Singleton;
-                    if (nm == null || nm.ConnectedClientsList == null) return;
-
-                    int fakeCount = 0;
-                    foreach (var client in nm.ConnectedClientsList)
-                    {
-                        if (FakePlayerDetector.IsAnyFakeClientId(client.ClientId))
-                            fakeCount++;
-                    }
+                    int fakeCount = CountFakeClientEntries();
                     if (fakeCount == 0) return;
 
                     var response = Newtonsoft.Json.JsonConvert.DeserializeObject<TCPServerPreviewResponse>(message);
@@ -851,6 +843,86 @@ namespace MaxPractice
                     message = Newtonsoft.Json.JsonConvert.SerializeObject(response);
                 }
                 catch { }
+            }
+        }
+
+        /// <summary>
+        /// How many ConnectedClientsList entries are MaxPractice fake clients (AI goalies,
+        /// traffic dummies, passer AIs) rather than real connections. Every place the game
+        /// shows ConnectedClientsList.Count as a player count needs this taken off.
+        /// </summary>
+        internal static int CountFakeClientEntries()
+        {
+            try
+            {
+                var nm = NetworkManager.Singleton;
+                if (nm == null || nm.ConnectedClientsList == null) return 0;
+
+                int fakeCount = 0;
+                foreach (var client in nm.ConnectedClientsList)
+                {
+                    if (FakePlayerDetector.IsAnyFakeClientId(client.ClientId))
+                        fakeCount++;
+                }
+                return fakeCount;
+            }
+            catch { return 0; }
+        }
+
+        /// <summary>
+        /// Fix the player count in the server log. ServerManager writes
+        /// "Client connected ({id}) {ConnectedClientsList.Count}/{maxPlayers}" (and the
+        /// same line for disconnects), so every AI goalie, traffic dummy and passer AI on
+        /// the ice was counted as a player: "3/12" with two humans and one AI goalie.
+        ///
+        /// The transpiler adds one call right after that get_Count, which takes the fake
+        /// entries off. The game's own logger and line format stay as they are. These two
+        /// handlers and the TCP preview above are the only places the game reads
+        /// ConnectedClientsList.Count. (Both handlers are private, hence the string names.)
+        /// </summary>
+        [HarmonyPatch]
+        public static class FixServerLogPlayerCountPatch
+        {
+            static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+            {
+                foreach (string name in new[] { "OnClientConnectedToServer", "OnClientDisconnectedFromServer" })
+                {
+                    var method = AccessTools.Method(typeof(ServerManager), name);
+                    if (method != null)
+                        yield return method;
+                    else
+                        Debug.LogWarning($"[MaxPractice] ServerManager.{name} not found - its log line will count AI goalies as players.");
+                }
+            }
+
+            static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, System.Reflection.MethodBase original)
+            {
+                var getList = AccessTools.PropertyGetter(typeof(NetworkManager), nameof(NetworkManager.ConnectedClientsList));
+                var subtract = AccessTools.Method(typeof(FixServerLogPlayerCountPatch), nameof(WithoutFakeClients));
+
+                bool previousWasGetList = false;
+                int patched = 0;
+                foreach (CodeInstruction instruction in instructions)
+                {
+                    yield return instruction;
+
+                    var called = instruction.operand as System.Reflection.MethodInfo;
+                    if (previousWasGetList && subtract != null && called != null && called.Name == "get_Count")
+                    {
+                        // Stack holds the int count; WithoutFakeClients(int) leaves the corrected one.
+                        yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Call, subtract);
+                        patched++;
+                    }
+                    previousWasGetList = getList != null && called == getList;
+                }
+
+                if (patched == 0)
+                    Debug.LogWarning($"[MaxPractice] Could not fix the player count in ServerManager.{original?.Name} - its log line will count AI goalies as players.");
+            }
+
+            public static int WithoutFakeClients(int count)
+            {
+                return Math.Max(0, count - CountFakeClientEntries());
             }
         }
 
