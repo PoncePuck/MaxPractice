@@ -77,7 +77,8 @@ namespace MaxPractice
         /// DESTROYED object as well as a null reference, so a level unload drops the cache on
         /// its own and the next caller re-finds the new one.
         /// </summary>
-        private static Transform FindLevelRoot()
+        /// <summary>The level's root - the Level component's transform. RinkCloneAudio reads it too.</summary>
+        internal static Transform FindLevelRoot()
         {
             if (_levelRoot != null) return _levelRoot;
 
@@ -392,7 +393,9 @@ namespace MaxPractice
                     creaseVolumes.Add(zone.gameObject);
             }
 
+            DropMarkingScripts(clone);
             StripAllScripts(clone);
+            SilenceClone(clone);
 
             // A crease trigger with no Zone above it does nothing but give other mods'
             // crease logic something to find and complain about.
@@ -440,6 +443,111 @@ namespace MaxPractice
                 if (mb is WarmupGoalTriggerHandler) continue;
                 SafeDestroy(mb);
             }
+        }
+
+        /// <summary>
+        /// Silence every sound inside a clone. A sheet's sound is RinkCloneAudio's job:
+        /// copies of the arena's own sources that follow the real ones. The sources and
+        /// reverb zones that came across inside the cloned rink and goals were a second
+        /// set that nothing controlled (their scripts are stripped), and any set to play
+        /// on awake started up with the sheet, on top of what RinkCloneAudio copies.
+        ///
+        /// Switched off rather than destroyed: Destroy waits for the end of the frame, and
+        /// the sheet root is activated before then, which is when play-on-awake fires.
+        /// Nothing left on a stripped clone switches them back on.
+        /// </summary>
+        private static void SilenceClone(GameObject clone)
+        {
+            foreach (AudioSource src in clone.GetComponentsInChildren<AudioSource>(true))
+            {
+                if (src == null) continue;
+                src.playOnAwake = false;
+                src.Stop();
+                src.enabled = false;
+            }
+
+            foreach (AudioReverbZone zone in clone.GetComponentsInChildren<AudioReverbZone>(true))
+            {
+                if (zone != null) zone.enabled = false;
+            }
+        }
+
+        /// <summary>
+        /// Copy the rink's markings that sit outside every template. The markings are
+        /// MeshDecals laid onto the ice (see RinkCloneVisuals.CopyLook). One inside the rink
+        /// template comes across with it, but nothing makes the level keep them there, and
+        /// a marking parented anywhere else would leave the sheet's ice bare. Each such
+        /// decal is copied on its own, to the same spot on the sheet.
+        /// </summary>
+        private static void CloneLooseMarkings(RinkSheetSlot slot, Transform sheetRoot, List<Transform> templates,
+                                               Transform levelRoot, out int withTemplates, out int onTheirOwn)
+        {
+            withTemplates = 0;
+            onTheirOwn = 0;
+
+            MeshDecal[] decals = UnityEngine.Object.FindObjectsByType<MeshDecal>(
+                FindObjectsInactive.Include, FindObjectsSortMode.None);
+
+            for (int i = 0; i < decals.Length; i++)
+            {
+                MeshDecal decal = decals[i];
+                if (decal == null || decal.Target == null || IsSheetObject(decal.transform)) continue;
+
+                // Only markings on something the sheet has a copy of.
+                if (!InsideAny(decal.Target.transform, templates)) continue;
+
+                if (InsideAny(decal.transform, templates))
+                {
+                    withTemplates++;
+                    continue;
+                }
+
+                GameObject clone = UnityEngine.Object.Instantiate(decal.gameObject, sheetRoot);
+                clone.name = decal.name.Replace(' ', '_') + "_" + slot.Id;
+                PlaceTemplate(clone.transform, decal.transform, levelRoot);
+                DropMarkingScripts(clone);
+                StripAllScripts(clone);
+                SilenceClone(clone);
+                foreach (Collider c in clone.GetComponentsInChildren<Collider>(true)) SafeDestroy(c);
+
+                RinkCloneVisuals.RegisterClone(slot, clone, decal.gameObject);
+                onTheirOwn++;
+            }
+        }
+
+        /// <summary>
+        /// Remove a clone's MeshDecal scripts at once, while the clone is still inactive.
+        /// StripAllScripts' Destroy waits for the end of the frame, and the sheet root is
+        /// switched on before then. A MeshDecal that gets enabled in that window builds a
+        /// throwaway mesh (warning in the log if its target is static-batched), then its
+        /// OnDisable empties the clone's mesh and property block as it dies, which leaves
+        /// the sheet's markings blank. Removed now, it never runs, and the clone keeps the
+        /// mesh and block RinkCloneVisuals gives it.
+        /// </summary>
+        private static void DropMarkingScripts(GameObject clone)
+        {
+            foreach (MeshDecal decal in clone.GetComponentsInChildren<MeshDecal>(true))
+            {
+                if (decal == null) continue;
+                try { UnityEngine.Object.DestroyImmediate(decal); }
+                catch { SafeDestroy(decal); }
+            }
+        }
+
+        private static bool InsideAny(Transform t, List<Transform> roots)
+        {
+            for (int i = 0; i < roots.Count; i++)
+            {
+                if (roots[i] != null && t.IsChildOf(roots[i])) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Part of a sheet MaxPractice built, rather than the level.</summary>
+        private static bool IsSheetObject(Transform t)
+        {
+            Transform root = t != null ? t.root : null;
+            return root != null && root.name.StartsWith("MaxPractice_", StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -598,7 +706,9 @@ namespace MaxPractice
 
                 // Same reasoning as the server clone: no game script belongs on scenery.
                 // GoalController is the one that bit us, and it is client-side logic.
+                DropMarkingScripts(clone);
                 StripAllScripts(clone);
+                SilenceClone(clone);
 
                 // Cloth BEFORE colliders, and for the same reason StripGameplayComponents
                 // does it on the server clone: Cloth is a built-in component, not a script, so
@@ -621,6 +731,8 @@ namespace MaxPractice
                 UnityEngine.Object.Destroy(root);
                 return null;
             }
+
+            CloneLooseMarkings(slot, root.transform, templates, levelRoot, out int markingsWithRink, out int looseMarkings);
 
             root.SetActive(true);
 
@@ -645,7 +757,8 @@ namespace MaxPractice
 
             ConfigManager.Log($"Sheet {slot.Label}: client visuals built at {slot.Origin} — " +
                               $"{total} renderer(s): {drawingSelf} drawing themselves, {handedToProxy} off " +
-                              $"(proxy entries now {RinkCloneVisuals.DrawCount}), {noMaterial} with no material." +
+                              $"(proxy entries now {RinkCloneVisuals.DrawCount}), {noMaterial} with no material; " +
+                              $"{markingsWithRink + looseMarkings} ice marking(s), {looseMarkings} copied on their own." +
                               (drawingSelf == 0 && RinkCloneVisuals.DrawCount == 0 ? "   <-- NOTHING WILL DRAW" : ""));
             LogPlacement(root, templates, levelRoot, slot, "client");
             return root;

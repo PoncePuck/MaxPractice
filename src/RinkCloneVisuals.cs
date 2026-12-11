@@ -59,6 +59,13 @@ namespace MaxPractice
             public int Sheet;
             public Renderer Source;
             public Renderer Clone;
+
+            /// <summary>Their meshes, kept in step by CopyLook. Null for a renderer without one.</summary>
+            public MeshFilter SourceFilter;
+            public MeshFilter CloneFilter;
+
+            /// <summary>One of the rink's markings (a MeshDecal) - shows only while the real one does.</summary>
+            public bool Marking;
         }
 
         private static RinkCloneVisuals _instance;
@@ -133,7 +140,7 @@ namespace MaxPractice
             foreach (Renderer r in source.GetComponentsInChildren<Renderer>(true))
             {
                 if (r == null) continue;
-                string path = RelativePath(sourceRoot, r.transform);
+                string path = PairPath(sourceRoot, r.transform);
                 if (!string.IsNullOrEmpty(path)) sourceByPath[path] = r;
             }
 
@@ -204,7 +211,7 @@ namespace MaxPractice
                 // would otherwise go looking - and they are better off on flat ambient.
                 if (!IsLightmapped(cloneR)) cloneR.lightProbeUsage = LightProbeUsage.Off;
 
-                string path = RelativePath(cloneRoot, cloneR.transform);
+                string path = PairPath(cloneRoot, cloneR.transform);
                 if (string.IsNullOrEmpty(path) || !sourceByPath.TryGetValue(path, out Renderer sourceR))
                     continue;
 
@@ -254,7 +261,18 @@ namespace MaxPractice
                 {
                     // Draws itself fine; keep its materials pointed at the template's so
                     // a reskin mod editing the real rink shows up on the sheets too.
-                    self._mirrors.Add(new MirrorPair { Sheet = slot.Index, Source = sourceR, Clone = cloneR });
+                    var pair = new MirrorPair
+                    {
+                        Sheet = slot.Index,
+                        Source = sourceR,
+                        Clone = cloneR,
+                        SourceFilter = sourceR.GetComponent<MeshFilter>(),
+                        CloneFilter = cloneR.GetComponent<MeshFilter>(),
+                        Marking = sourceR.GetComponent<MeshDecal>() != null,
+                    };
+                    // Now, not at the next refresh: the markings would draw blank until then.
+                    CopyLook(pair);
+                    self._mirrors.Add(pair);
                     self._mirrorsDirty = true;
                     // Run the pass on the NEXT frame, not up to FocusCheckSeconds later:
                     // these clones are enabled the moment they are instantiated, so any
@@ -476,9 +494,14 @@ namespace MaxPractice
                 MirrorPair m = _mirrors[i];
                 if (m.Clone == null) { _mirrors.RemoveAt(i); continue; }
 
-                bool on = m.Sheet == _visibleSheet;
+                bool on = ShouldShow(m, _visibleSheet);
                 if (m.Clone.enabled != on) m.Clone.enabled = on;
             }
+
+            // Mirrors only refresh on the sheet in view, so the one just walked onto may be
+            // up to a refresh behind - with markings still blank from the build. Catch it up
+            // in this same LateUpdate, before it is drawn.
+            _nextMirrorRefresh = 0f;
 
             // And so do the lights, or a sheet you are not on keeps lighting the one you are.
             foreach (var kvp in _lightRigs)
@@ -505,6 +528,12 @@ namespace MaxPractice
                 // Visibility is owned by RefreshVisibleSheet; don't fight it here.
                 if (m.Sheet != _visibleSheet) continue;
 
+                CopyLook(m);
+
+                // A marking the reskin has just hidden or shown on the real rink.
+                bool on = ShouldShow(m, _visibleSheet);
+                if (m.Clone.enabled != on) m.Clone.enabled = on;
+
                 // GetSharedMaterials into reused lists - the sharedMaterials GETTER marshals
                 // a fresh Material[] out of native code on every call, and this comparison
                 // needs no allocation at all. ResolveMaterial in this same file already
@@ -520,6 +549,58 @@ namespace MaxPractice
                 }
                 if (!same) m.Clone.sharedMaterials = _mirrorSrcScratch.ToArray();
             }
+        }
+
+        /// <summary>Reused by <see cref="CopyLook"/>.</summary>
+        private static readonly MaterialPropertyBlock _mirrorBlock = new MaterialPropertyBlock();
+
+        /// <summary>
+        /// The parts of a self-drawing renderer's look that Instantiate does not carry and
+        /// the material mirror does not cover: its property block and its mesh.
+        ///
+        /// Since the beta update the rink's markings - lines, circles, logos - are
+        /// MeshDecals laid onto the ice. A decal builds its mesh when it is enabled and
+        /// hands its texture to its renderer in a MaterialPropertyBlock. Instantiate copies
+        /// no property blocks, and the clone's own MeshDecal is stripped, so every sheet's
+        /// markings drew without a texture or without a mesh at all. Copying both from the
+        /// real decal fixes that, and follows one that rebuilds later (new textures, an
+        /// arena swap) within a refresh.
+        /// </summary>
+        private static void CopyLook(MirrorPair m)
+        {
+            if (m.Source == null || m.Clone == null) return;
+
+            if (m.Source.HasPropertyBlock())
+            {
+                m.Source.GetPropertyBlock(_mirrorBlock);
+                m.Clone.SetPropertyBlock(_mirrorBlock);
+            }
+            else if (m.Clone.HasPropertyBlock())
+            {
+                m.Clone.SetPropertyBlock(null);
+            }
+
+            if (m.SourceFilter != null && m.CloneFilter != null &&
+                !ReferenceEquals(m.CloneFilter.sharedMesh, m.SourceFilter.sharedMesh))
+            {
+                m.CloneFilter.sharedMesh = m.SourceFilter.sharedMesh;
+            }
+        }
+
+        /// <summary>
+        /// Whether a sheet's copy should draw: only on the sheet in view, and a marking only
+        /// while the real one shows. A reskin mod with its own ice texture hides the game's
+        /// markings (they are part of its texture), and the sheets have to lose them too.
+        ///
+        /// Only markings follow the original's switch. Another mod may turn a rink renderer
+        /// off and draw it some other way - the batched-geometry note in RegisterClone is
+        /// that lesson - and the sheet must not go dark with it.
+        /// </summary>
+        private static bool ShouldShow(MirrorPair m, int visibleSheet)
+        {
+            if (m.Sheet != visibleSheet) return false;
+            if (!m.Marking) return true;
+            return m.Source != null && m.Source.enabled && m.Source.gameObject.activeInHierarchy;
         }
 
         /// <summary>
@@ -1004,6 +1085,13 @@ namespace MaxPractice
 
             return 0;
         }
+
+        /// <summary>
+        /// <see cref="RelativePath"/> for pairing a clone with its source, where the root
+        /// counts too: a lone decal copied on its own carries its renderer on its root.
+        /// </summary>
+        private static string PairPath(Transform root, Transform node) =>
+            root != null && node == root ? "." : RelativePath(root, node);
 
         private static string RelativePath(Transform root, Transform node)
         {
