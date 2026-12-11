@@ -490,8 +490,9 @@ public static class PracticeCommandPatch
                         tap.PassFromPosition = bladePos;
 
                     bool shooterHere = PracticeHelpers.SetShooter(senderSteam, bladePos, player.PlayerBody.transform.position);
-                    SendPrivate(ui, clientId, GREEN + "Spawned a Passer. Use /pass, or /pass fast|slow|lob to change speed." + EC);
-                    if (!shooterHere)
+                    if (shooterHere)
+                        SendPrivate(ui, clientId, GREEN + "Spawned a Passer. Use /pass, or /pass fast|slow|lob to change speed." + EC);
+                    else
                         SendPrivate(ui, clientId, RED + "Could not stand the shooter up." + WHITE + " The pass point itself is saved either way, so passes still work. They just fire from the blade point instead of the machine." + EC);
                     return false;
                 }
@@ -1295,10 +1296,9 @@ public static class PracticeCommandPatch
 
                 // Increment use counter
                 MaxPracticePlugin.HandleUseCount[senderSteam] = useCount + 1;
-                int newUseCount = useCount + 1;
 
                 string coneShort = spawned < puckCount ? $" ({puckCount - spawned} skipped, no room)" : "";
-                SendPrivate(ui, clientId, GREEN + $"Spawned Frozen Cones." + EC);
+                SendPrivate(ui, clientId, GREEN + "Spawned Frozen Cones." + coneShort + EC);
                 return false;
             }
 
@@ -1511,11 +1511,9 @@ public static class PracticeCommandPatch
 
                 // Increment use counter (using separate key)
                 MaxPracticePlugin.MinefieldUseCount[senderSteam] = useCount + 1;
-                int newUseCount = useCount + 1;
 
                 string mineShort = spawned < puckCount ? $" ({puckCount - spawned} skipped, no room)" : "";
-                string mineNoun = cfg.ConeVisuals ? "cones" : "handling pucks";
-                SendPrivate(ui, clientId, GREEN + $"Spawned Minefield Cones." + EC);
+                SendPrivate(ui, clientId, GREEN + "Spawned Minefield Cones." + mineShort + EC);
                 return false;
             }
 

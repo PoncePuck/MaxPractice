@@ -124,7 +124,7 @@ namespace MaxPractice
             if (nm.IsServer)
             {
                 // A host is its own server: read the state straight off it, no message.
-                Player local = Game.Players.GetPlayerByClientId(nm.LocalClientId);
+                Player local = Game.Players?.GetPlayerByClientId(nm.LocalClientId);
                 if (local == null) return false;
                 Compute(local, nm.LocalClientId, into);
                 return true;
@@ -245,7 +245,7 @@ namespace MaxPractice
 
                 _connected.Add(clientId);
 
-                Player player = Game.Players.GetPlayerByClientId(clientId);
+                Player player = Game.Players?.GetPlayerByClientId(clientId);
                 if (player == null) continue;
 
                 Compute(player, clientId, _scratch);

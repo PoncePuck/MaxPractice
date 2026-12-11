@@ -140,6 +140,13 @@ namespace MaxPractice
                     clone.transform.localScale = Vector3.one * GameConeScale;
                     clone.transform.localPosition = new Vector3(-b.center.x, -b.min.y, -b.center.z) * GameConeScale;
                 }
+                else
+                {
+                    // No clone, no colliders of its: a copy that failed part-way may have
+                    // listed some before its root was destroyed, and Init would take those
+                    // dead ones instead of building the procedural hulls.
+                    gameColliders?.Clear();
+                }
 
                 if (clone == null && HasGraphics)
                 {

@@ -57,10 +57,16 @@ namespace MaxPractice
         /// </summary>
         private const float HoldReach = 10f;
 
-        // Inside the range the game can replicate a puck's position at all
-        // (SynchronizedObjectData: x within 25, y and z within 50).
-        private static readonly Vector3 PoseMin = new Vector3(-24.5f, -49.5f, -49.5f);
-        private static readonly Vector3 PoseMax = new Vector3(24.5f, 49.5f, 49.5f);
+        // Kept this far inside the range the game can replicate a puck's position in
+        // (SheetLayout.SyncRange*), where that range applies at all - see ClampToRink.
+        private const float WireMargin = 0.5f;
+
+        /// <summary>
+        /// How far under the ice an anchor may sit. The carrier's client keeps every corner
+        /// of the prop above the ice, and the anchor is at the prop's base, so an honest
+        /// pose is never below it; this is slack for the two disagreeing on the ice height.
+        /// </summary>
+        private const float BelowIceSlack = 0.1f;
 
         private const float PruneInterval = 2f;
 
@@ -317,6 +323,7 @@ namespace MaxPractice
                 }
 
                 // One prop at a time: picking up another lets go of the first where it is.
+                if (_carried.TryGetValue(steam, out Puck other) && other != puck) EndCarry(steam);
                 _carried[steam] = puck;
                 Freeze(puck);
                 PropPose.Set(puck, true);
@@ -337,12 +344,29 @@ namespace MaxPractice
                 return;
             }
 
+            // Within reach, so on the carrier's sheet: keep it on that sheet's rink.
+            position = ClampToRink(position, body);
+
             ApplyPose(puck, position, rotation);
 
-            if (op == Op.Place)
+            if (op == Op.Place) EndCarry(steam);
+        }
+
+        /// <summary>
+        /// Server: a carry is over, however it ended. A passer takes its pass point to
+        /// wherever it was last put - a carry that ends without a Place (the carrier lost
+        /// their body, went out of reach, warmup ended) moved the machine all the same.
+        /// </summary>
+        private static void EndCarry(ulong steam)
+        {
+            if (!_carried.TryGetValue(steam, out Puck puck)) return;
+            _carried.Remove(steam);
+
+            if (puck != null
+                && MaxPracticePlugin.PropPucks.TryGetValue(puck, out PropKind kind) && kind == PropKind.Shooter
+                && MaxPracticePlugin.PlayerShooter.TryGetValue(steam, out Puck current) && current == puck)
             {
-                _carried.Remove(steam);
-                if (kind == PropKind.Shooter) MovePassPoint(steam, puck);
+                MovePassPoint(steam, puck);
             }
         }
 
@@ -350,7 +374,7 @@ namespace MaxPractice
         private static void Refuse(ulong clientId, ulong steam, ulong propId)
         {
             if (_carried.TryGetValue(steam, out Puck held) && PropPose.TryGetId(held, out ulong heldId) && heldId == propId)
-                _carried.Remove(steam);
+                EndCarry(steam);
 
             var nm = NetworkManager.Singleton;
             if (nm == null) return;
@@ -399,7 +423,7 @@ namespace MaxPractice
                 Player player = PracticeHelpers.FindPlayerBySteamId(kvp.Key);
                 if (player == null || !player.IsCharacterSpawned) _ended.Add(kvp.Key);
             }
-            for (int i = 0; i < _ended.Count; i++) _carried.Remove(_ended[i]);
+            for (int i = 0; i < _ended.Count; i++) EndCarry(_ended[i]);
         }
 
         /// <summary>
@@ -432,8 +456,42 @@ namespace MaxPractice
             if (length < 1e-4f) return false;
             rotation = new Quaternion(rotation.x / length, rotation.y / length, rotation.z / length, rotation.w / length);
 
-            position = Vector3.Max(PoseMin, Vector3.Min(PoseMax, position));
             return true;
+        }
+
+        /// <summary>
+        /// Keep a carried prop's anchor on the rink of the sheet its carrier is on: inside
+        /// that sheet's playable box and not under its ice. The carrier's client already
+        /// holds the prop above the ice, but only where there is ice under it, and only if
+        /// it is an honest client.
+        ///
+        /// The game's own position range (x within 25, y and z within 50) is applied on top
+        /// only where it is what carries positions. A sheet laid out sideways sits outside
+        /// that box and RinkChunkSync carries positions there instead, so clamping to it
+        /// would drag every prop carried on such a sheet to the box's edge.
+        /// </summary>
+        private static Vector3 ClampToRink(Vector3 position, Vector3 body)
+        {
+            RinkSheets.PlayableBoundsAt(body, out float xMin, out float xMax, out float zMin, out float zMax);
+            float yMin = RinkSheets.SheetFloorAt(body) - BelowIceSlack;
+            float yMax = float.PositiveInfinity;   // the reach from the body is the ceiling
+
+            if (!RinkSheets.ChunkSyncRequired)
+            {
+                xMin = Mathf.Max(xMin, -SheetLayout.SyncRangeX + WireMargin);
+                xMax = Mathf.Min(xMax, SheetLayout.SyncRangeX - WireMargin);
+                zMin = Mathf.Max(zMin, -SheetLayout.SyncRangeZ + WireMargin);
+                zMax = Mathf.Min(zMax, SheetLayout.SyncRangeZ - WireMargin);
+                yMin = Mathf.Max(yMin, -SheetLayout.SyncRangeY + WireMargin);
+                yMax = SheetLayout.SyncRangeY - WireMargin;
+            }
+
+            // Min before Max throughout, so a box that came out inverted still gives a
+            // definite answer instead of throwing.
+            position.x = Mathf.Max(xMin, Mathf.Min(xMax, position.x));
+            position.y = Mathf.Max(yMin, Mathf.Min(yMax, position.y));
+            position.z = Mathf.Max(zMin, Mathf.Min(zMax, position.z));
+            return position;
         }
 
         private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);

@@ -251,15 +251,31 @@ namespace MaxPractice
     [HarmonyPatch(typeof(MinimapMarkerRow), "Follow")]
     internal static class MinimapMarkerSheetView
     {
-        private static readonly AccessTools.FieldRef<MinimapMarkerRow, MinimapMarker> MarkerRef =
-            AccessTools.FieldRefAccess<MinimapMarkerRow, MinimapMarker>("marker");
+        private static readonly AccessTools.FieldRef<MinimapMarkerRow, MinimapMarker> MarkerRef = TryMarkerRef();
+
+        // Built through a guard, not straight in the initialiser: FieldRefAccess throws when
+        // the field is gone, and a throwing type initialiser would fail before Prepare could
+        // turn the patch down.
+        private static AccessTools.FieldRef<MinimapMarkerRow, MinimapMarker> TryMarkerRef()
+        {
+            try
+            {
+                return AccessTools.Field(typeof(MinimapMarkerRow), "marker") != null
+                    ? AccessTools.FieldRefAccess<MinimapMarkerRow, MinimapMarker>("marker")
+                    : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
 
         private static bool _rebasing;
         private static Vector3 _rebase;
 
         internal static bool Prepare() =>
             AccessTools.Method(typeof(MinimapMarkerRow), "Follow") != null &&
-            AccessTools.Field(typeof(MinimapMarkerRow), "marker") != null &&
+            MarkerRef != null &&
             AccessTools.Method(typeof(UIMinimap), "GetMinimapOffset") != null;
 
         private static bool Prefix(MinimapMarkerRow __instance)

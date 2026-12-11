@@ -39,8 +39,24 @@ namespace MaxPractice
         private static readonly ConditionalWeakTable<MinimapMarker, StrongBox<Vector2>> _scales =
             new ConditionalWeakTable<MinimapMarker, StrongBox<Vector2>>();
 
-        private static readonly AccessTools.FieldRef<MinimapMarkerRow, MinimapMarker> MarkerRef =
-            AccessTools.FieldRefAccess<MinimapMarkerRow, MinimapMarker>("marker");
+        private static readonly AccessTools.FieldRef<MinimapMarkerRow, MinimapMarker> MarkerRef = TryMarkerRef();
+
+        // Built through a guard, not straight in the initialiser: FieldRefAccess throws when
+        // the field is gone, and a throwing type initialiser would fail before Prepare could
+        // turn the patch down.
+        private static AccessTools.FieldRef<MinimapMarkerRow, MinimapMarker> TryMarkerRef()
+        {
+            try
+            {
+                return AccessTools.Field(typeof(MinimapMarkerRow), "marker") != null
+                    ? AccessTools.FieldRefAccess<MinimapMarkerRow, MinimapMarker>("marker")
+                    : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
 
         /// <summary>
         /// Draw <paramref name="marker"/>'s icon at <paramref name="scale"/> times the game's
@@ -58,7 +74,7 @@ namespace MaxPractice
 
         internal static bool Prepare() =>
             AccessTools.Method(typeof(MinimapMarkerRow), "PaintIcon", new[] { typeof(MeshGenerationContext) }) != null &&
-            AccessTools.Field(typeof(MinimapMarkerRow), "marker") != null;
+            MarkerRef != null;
 
         private static bool Prefix(MinimapMarkerRow __instance, MeshGenerationContext __0)
         {

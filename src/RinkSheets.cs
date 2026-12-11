@@ -257,6 +257,20 @@ namespace MaxPractice
         /// </summary>
         public static void IceBoundsAt(Vector3 near, out float xMin, out float xMax, out float zMin, out float zMax)
         {
+            PlayableBoundsAt(near, out xMin, out xMax, out zMin, out zMax);
+
+            ClipToWire(ref xMin, ref xMax, SheetLayout.SyncRangeX);
+            ClipToWire(ref zMin, ref zMax, SheetLayout.SyncRangeZ);
+        }
+
+        /// <summary>
+        /// <see cref="IceBoundsAt"/> before it is clipped to the wire: the sheet's own
+        /// playable box, wherever the sheet sits. For callers that only clip to the wire
+        /// when the layout needs it (PropCarryNetwork) - a sheet laid out sideways is
+        /// outside the wire's box altogether, and RinkChunkSync carries positions there.
+        /// </summary>
+        internal static void PlayableBoundsAt(Vector3 near, out float xMin, out float xMax, out float zMin, out float zMax)
+        {
             const float StockHalfWidth = 26f;
             const float StockHalfLength = 42f;
 
@@ -269,9 +283,6 @@ namespace MaxPractice
             xMax = origin.x + StockHalfWidth * scale.x;
             zMin = origin.z - StockHalfLength * scale.z;
             zMax = origin.z + StockHalfLength * scale.z;
-
-            ClipToWire(ref xMin, ref xMax, SheetLayout.SyncRangeX);
-            ClipToWire(ref zMin, ref zMax, SheetLayout.SyncRangeZ);
         }
 
         /// <summary>
