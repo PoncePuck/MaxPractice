@@ -38,6 +38,17 @@ namespace MaxPractice
         private const int BytesPerProp = sizeof(ulong) + sizeof(byte) + sizeof(ulong);
         private const int MaxPropsPerMessage = (MaxMessageBytes - sizeof(int)) / BytesPerProp;
 
+        // After the entries: which of them a player has carried and set down by hand
+        // (PropPose), one bit each, behind a marker. Clients older than this read their
+        // entries and stop, so it costs them nothing; a client that finds it also learns this
+        // server takes carry requests (PropCarryNetwork). At most 2 + ceil(70 / 8) = 11 bytes,
+        // well inside the headroom MaxMessageBytes leaves under the transport's 1300.
+        private const byte PoseTrailerMarker = 0xC7;
+        private const byte PoseTrailerVersion = 1;
+
+        // Client: the ids of the message being read, in order, for the trailer's bits.
+        private static readonly List<ulong> _receivedIds = new List<ulong>();
+
         private static float _nextTruncationWarning;
 
         private static bool _handlerRegistered;
@@ -64,15 +75,16 @@ namespace MaxPractice
         /// the server path and the client path can't drift.
         /// </summary>
         /// <param name="owner">
-        /// The player who spawned it, or null if unknown. Only the shooter uses it - it
-        /// wears their name and their team's colour - but it is threaded through the one
-        /// mapping function so the server path and the client path cannot drift.
+        /// The player who spawned it, or null if unknown. The shooter and the net wear their
+        /// name and their team's colour, and every kind offers its owner "hold to remove"
+        /// (PracticePropRemoval). Threaded through the one mapping function so the server
+        /// path and the client path cannot drift.
         /// </param>
         public static bool ApplyLocal(Puck puck, PropKind kind, bool withCollision, Player owner = null)
         {
             switch (kind)
             {
-                case PropKind.Cone: return ConeAsset.Apply(puck, withCollision);
+                case PropKind.Cone: return ConeAsset.Apply(puck, withCollision, owner);
                 case PropKind.Shooter: return ShooterAsset.Apply(puck, withCollision, owner);
                 case PropKind.MiniNet: return MiniNetAsset.Apply(puck, withCollision, owner);
                 default: return false;
@@ -225,7 +237,8 @@ namespace MaxPractice
                                      $"{MaxPropsPerMessage} fit one announcement; the rest will not appear on clients.");
                 }
 
-                int size = sizeof(int) + _broadcastIds.Count * (sizeof(ulong) + sizeof(byte) + sizeof(ulong));
+                int maskBytes = (_broadcastIds.Count + 7) / 8;
+                int size = sizeof(int) + _broadcastIds.Count * BytesPerProp + 2 * sizeof(byte) + maskBytes;
                 using (var writer = new FastBufferWriter(size, Allocator.Temp))
                 {
                     writer.WriteValueSafe(_broadcastIds.Count);
@@ -234,6 +247,19 @@ namespace MaxPractice
                         writer.WriteValueSafe(_broadcastIds[i]);
                         writer.WriteValueSafe(_broadcastKinds[i]);
                         writer.WriteValueSafe(_broadcastOwners[i]);
+                    }
+
+                    writer.WriteValueSafe(PoseTrailerMarker);
+                    writer.WriteValueSafe(PoseTrailerVersion);
+                    for (int b = 0; b < maskBytes; b++)
+                    {
+                        byte bits = 0;
+                        for (int j = 0; j < 8; j++)
+                        {
+                            int i = b * 8 + j;
+                            if (i < _broadcastIds.Count && PropPose.IsPosed(_broadcastIds[i])) bits |= (byte)(1 << j);
+                        }
+                        writer.WriteValueSafe(bits);
                     }
 
                     nm.CustomMessagingManager.SendNamedMessage(
@@ -324,6 +350,22 @@ namespace MaxPractice
                 foreach (var d in deadOwners) MaxPracticePlugin.PropOwner.Remove(d);
             }
 
+            // Same for the cone-to-use map: a cone destroyed by anything but DestroyProp or the
+            // cone clear command (a player leaving, say) only shows up here.
+            List<Puck> deadCones = null;
+            foreach (var kvp in MaxPracticePlugin.ConeSets)
+            {
+                if (kvp.Key == null)
+                {
+                    deadCones = deadCones ?? new List<Puck>();
+                    deadCones.Add(kvp.Key);
+                }
+            }
+            if (deadCones != null)
+            {
+                foreach (var d in deadCones) MaxPracticePlugin.ConeSets.Remove(d);
+            }
+
             PruneOwnerMap(MaxPracticePlugin.PlayerShooter);
             PruneOwnerMap(MaxPracticePlugin.PlayerMiniNet);
         }
@@ -357,11 +399,13 @@ namespace MaxPractice
                 reader.ReadValueSafe(out int count);
                 if (count <= 0 || count > MaxPropsPerMessage) return;
 
+                _receivedIds.Clear();
                 for (int i = 0; i < count; i++)
                 {
                     reader.ReadValueSafe(out ulong networkObjectId);
                     reader.ReadValueSafe(out byte rawKind);
                     reader.ReadValueSafe(out ulong ownerNetworkObjectId);
+                    _receivedIds.Add(networkObjectId);
 
                     if (!Enum.IsDefined(typeof(PropKind), rawKind)) continue;
                     var kind = (PropKind)rawKind;
@@ -380,10 +424,39 @@ namespace MaxPractice
                         _pendingDeadline[networkObjectId] = Time.unscaledTime + PendingTimeout;
                     }
                 }
+
+                ReadPoseTrailer(ref reader);
             }
             catch (Exception ex)
             {
                 Debug.LogWarning($"[MaxPractice] Malformed prop message: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// The pose bits after the entries, if this server sends them - see PoseTrailerMarker.
+        /// An older server's message simply ends after the entries.
+        /// </summary>
+        private static void ReadPoseTrailer(ref FastBufferReader reader)
+        {
+            if (reader.Length - reader.Position < 2) return;
+            reader.ReadValueSafe(out byte marker);
+            reader.ReadValueSafe(out byte version);
+            if (marker != PoseTrailerMarker || version < 1) return;
+
+            PropCarryNetwork.NoteServerTakesCarry();
+
+            int maskBytes = (_receivedIds.Count + 7) / 8;
+            if (reader.Length - reader.Position < maskBytes) return;
+            for (int b = 0; b < maskBytes; b++)
+            {
+                reader.ReadValueSafe(out byte bits);
+                for (int j = 0; j < 8; j++)
+                {
+                    int i = b * 8 + j;
+                    if (i >= _receivedIds.Count) break;
+                    PropPose.Receive(_receivedIds[i], (bits & (1 << j)) != 0);
+                }
             }
         }
 

@@ -55,6 +55,12 @@ namespace MaxPractice
         private const float ConeTipRadius = 0.020f;
         private const int RadialSegments = 20;
 
+        /// <summary>
+        /// Scale applied to the game's cone (see GamePropVisuals). 1 = the size the game
+        /// itself spawns it at. Its colliders scale with it.
+        /// </summary>
+        private const float GameConeScale = 1f;
+
         // Normalised heights of the white band on the cone body.
         private const float BandBottom = 0.42f;
         private const float BandTop = 0.60f;
@@ -85,7 +91,11 @@ namespace MaxPractice
         /// True on the server, which owns physics: swaps the puck's colliders for
         /// the cone's own. False on clients, which get the visual only.
         /// </param>
-        public static bool Apply(Puck puck, bool withCollision)
+        /// <param name="owner">
+        /// Who put it down, or null if not known yet. Cones are drawn neutral either way; this
+        /// only decides who is offered "hold to remove" (PracticePropRemoval).
+        /// </param>
+        public static bool Apply(Puck puck, bool withCollision, Player owner = null)
         {
             if (puck == null || puck.gameObject == null) return false;
             if (!HasGraphics && !withCollision) return false;
@@ -96,16 +106,42 @@ namespace MaxPractice
                 if (existing != null)
                 {
                     existing.Reassert();
+                    // Re-announced every few seconds: how a cone built before its owner's
+                    // Player replicated learns whose it is.
+                    PracticePropRemoval.Attach(existing.gameObject, puck, owner);
                     return true;
                 }
 
                 var go = new GameObject(ConeObjectName);
                 go.layer = VisualLayer;
+                // Built inactive so the minimap marker can be configured before it
+                // registers - see GamePropVisuals.AddMinimapMarker. Activated again
+                // before Init, so collision ignores are set up on live colliders.
+                go.SetActive(false);
                 go.transform.SetParent(puck.transform, false);
                 // Pucks get resized by CompetitiveAdjustments; a cone should not.
                 MaxPractice.MiniNetAsset.NeutralisePuckScale(go.transform, puck);
 
-                if (HasGraphics)
+                // The game's own cone, when this build has one: its meshes on clients,
+                // its solid colliders on the server. Placed with its base on the ice and
+                // its footprint centred on the anchor puck, like the procedural cone.
+                List<Collider> gameColliders = withCollision ? new List<Collider>() : null;
+                var clone = GamePropVisuals.Build(PropType.Cone, go.transform, HasGraphics,
+                    withCollision ? puck.gameObject.layer : -1, gameColliders, out var info);
+                if (clone != null && HasGraphics && info.Renderers == 0)
+                {
+                    UnityEngine.Object.DestroyImmediate(clone);
+                    clone = null;
+                    gameColliders?.Clear();
+                }
+                if (clone != null)
+                {
+                    Bounds b = info.Bounds;
+                    clone.transform.localScale = Vector3.one * GameConeScale;
+                    clone.transform.localPosition = new Vector3(-b.center.x, -b.min.y, -b.center.z) * GameConeScale;
+                }
+
+                if (clone == null && HasGraphics)
                 {
                     var mesh = GetMesh();
                     var body = GetBodyMaterial(puck);
@@ -125,7 +161,15 @@ namespace MaxPractice
                     renderer.receiveShadows = true;
                 }
 
-                go.AddComponent<ConeVisual>().Init(puck, withCollision);
+                var visual = go.AddComponent<ConeVisual>();
+                GamePropVisuals.AddMinimapMarker(go, PropType.Cone, puck);
+                go.SetActive(true);
+
+                // No solid colliders on the game prefab means the procedural hulls, so a
+                // cone always stops pucks the way it did.
+                visual.Init(puck, withCollision,
+                    gameColliders != null && gameColliders.Count > 0 ? gameColliders : null);
+                PracticePropRemoval.Attach(go, puck, owner);
                 return true;
             }
             catch (Exception ex)
@@ -133,6 +177,39 @@ namespace MaxPractice
                 Debug.LogWarning($"[MaxPractice] Failed to apply cone: {ex.Message}");
                 return false;
             }
+        }
+
+        /// <summary>
+        /// One cone for a prop wheel preview (see PropWheel): the same model the ice gets -
+        /// the game's cone when there is one, the procedural cone otherwise - standing on
+        /// y = 0 at <paramref name="localPosition"/>. Visual only, no colliders.
+        /// </summary>
+        /// <returns>The cone's footprint (its widest horizontal size), for spacing a group.</returns>
+        internal static float AddPreviewCone(Transform parent, Vector3 localPosition)
+        {
+            var holder = new GameObject("Cone");
+            holder.transform.SetParent(parent, false);
+            holder.transform.localPosition = localPosition;
+
+            var clone = GamePropVisuals.Build(PropType.Cone, holder.transform, true, -1, null, out var info);
+            if (clone != null && info.Renderers > 0)
+            {
+                Bounds b = info.Bounds;
+                clone.transform.localScale = Vector3.one * GameConeScale;
+                clone.transform.localPosition = new Vector3(-b.center.x, -b.min.y, -b.center.z) * GameConeScale;
+                return Mathf.Max(b.size.x, b.size.z) * GameConeScale;
+            }
+            if (clone != null) UnityEngine.Object.DestroyImmediate(clone);
+
+            var mesh = GetMesh();
+            var body = GetBodyMaterial(null);
+            var band = GetBandMaterial(null);
+            if (mesh != null && body != null && band != null)
+            {
+                holder.AddComponent<MeshFilter>().sharedMesh = mesh;
+                holder.AddComponent<MeshRenderer>().sharedMaterials = new[] { body, band };
+            }
+            return BaseRadius * 2f;
         }
 
         /// <summary>
@@ -582,9 +659,18 @@ namespace MaxPractice
     /// renderers hidden, and (on the server) keeps the puck's own colliders off so
     /// the cone's shape is what pucks hit. Destroying this component - or the puck
     /// it rides on - puts the puck back exactly as it was.
+    ///
+    /// A cone a player has carried and set down (PropPose) takes the puck's whole
+    /// rotation instead of standing upright, so it stays the way they left it.
     /// </summary>
-    public class ConeVisual : MonoBehaviour
+    public class ConeVisual : MonoBehaviour, ITeamMember, IPosableVisual
     {
+        /// <summary>Practice cones belong to nobody - the minimap draws them neutral.</summary>
+        public PlayerTeam Team => PlayerTeam.None;
+
+        /// <summary>Base on the bottom of the puck, turned with it.</summary>
+        Vector3 IPosableVisual.PosedOffset => new Vector3(0f, _groundOffset, 0f);
+
         private const float ReassertInterval = 2f;
         private const float DefaultGroundOffset = -0.0125f;
 
@@ -606,7 +692,10 @@ namespace MaxPractice
         // pays for players and sticks that turned up since last time.
         private readonly HashSet<Collider> _ignoredAgainst = new HashSet<Collider>();
 
-        public void Init(Puck puck, bool withCollision)
+        /// <param name="prebuiltColliders">
+        /// Colliders already copied from the game's cone. Null builds the procedural hulls.
+        /// </param>
+        public void Init(Puck puck, bool withCollision, List<Collider> prebuiltColliders = null)
         {
             // A brand-new cone wants a live sweep, not whatever the last prop's tick
             // produced - see PlayerColliderCache.Invalidate.
@@ -645,7 +734,12 @@ namespace MaxPractice
             // their final position. They go on the puck's own layer - that's what
             // makes pucks collide with them.
             if (_ownsCollision)
-                ConeAsset.BuildColliders(gameObject, puck.gameObject.layer, _coneColliders);
+            {
+                if (prebuiltColliders != null)
+                    _coneColliders.AddRange(prebuiltColliders);
+                else
+                    ConeAsset.BuildColliders(gameObject, puck.gameObject.layer, _coneColliders);
+            }
 
             Reassert();
             SnapToPuck(true);
@@ -670,8 +764,21 @@ namespace MaxPractice
 
         private void SnapToPuck(bool force)
         {
-            var p = _puckTransform.position;
-            var target = new Vector3(p.x, p.y + _groundOffset, p.z);
+            Vector3 target;
+            Quaternion rotation;
+            if (PropPose.TryGetPose(_puck, _puckTransform, out Vector3 anchorPosition, out Quaternion anchorRotation))
+            {
+                // Carried and set down by hand: rigidly on the puck, however it was turned.
+                // That is also a fixed LOCAL pose, so moving the puck re-cooks nothing.
+                target = anchorPosition + anchorRotation * new Vector3(0f, _groundOffset, 0f);
+                rotation = anchorRotation;
+            }
+            else
+            {
+                var p = _puckTransform.position;
+                target = new Vector3(p.x, p.y + _groundOffset, p.z);
+                rotation = Quaternion.identity;
+            }
 
             // Only write when it actually moved. The cone carries colliders, and
             // touching the transform makes PhysX re-cook the puck rigidbody's
@@ -679,8 +786,8 @@ namespace MaxPractice
             if (force || (transform.position - target).sqrMagnitude > 1e-8f)
                 transform.position = target;
 
-            if (force || Quaternion.Angle(transform.rotation, Quaternion.identity) > 0.01f)
-                transform.rotation = Quaternion.identity;
+            if (force || Quaternion.Angle(transform.rotation, rotation) > 0.01f)
+                transform.rotation = rotation;
         }
 
         /// <summary>
@@ -702,6 +809,9 @@ namespace MaxPractice
 
             if (ConeAsset.HasGraphics)
             {
+                // Before the sweep - see ShooterVisual.Reassert.
+                AnchorElevationIndicators.Mute(_puck);
+
                 foreach (var r in _puck.GetComponentsInChildren<Renderer>(true))
                 {
                     if (r == null || !r.enabled || ConeAsset.IsConePart(r)) continue;
@@ -796,6 +906,7 @@ namespace MaxPractice
 
             _coneColliders.Clear();
             _ignoredAgainst.Clear();
+            AnchorElevationIndicators.Release(_puck);
         }
     }
 }

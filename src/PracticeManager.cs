@@ -271,6 +271,19 @@ public class PracticeManager : MonoBehaviour
         RinkSheets.Tick();
         ClientVersionCheck.Tick();
 
+        // The prop wheel's practice slices: the server tells each player what it offers,
+        // and the client keeps its wheel in step - so both halves run on both sides.
+        PropWheelNetwork.Tick();
+        PropWheel.Tick();
+
+        // Hold Use on your own practice prop to take it away: the server hears the request.
+        PropRemovalNetwork.Tick();
+
+        // Tap Use on it to pick it up and put it anywhere: the carrier's client holds it,
+        // the server moves the anchor everyone else sees.
+        PropCarryNetwork.Tick();
+        PropCarry.Tick();
+
         if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer) return;
 
         PracticeHelpers.FlushPendingChats();
@@ -411,6 +424,7 @@ public class PracticeManager : MonoBehaviour
         MaxPracticePlugin.MinefieldUseCount.Clear();
         MaxPracticePlugin.PropPucks.Clear();
         MaxPracticePlugin.PropOwner.Clear();
+        MaxPracticePlugin.ConeSets.Clear();
         MaxPracticePlugin.PlayerShooter.Clear();
         MaxPracticePlugin.PlayerMiniNet.Clear();
 

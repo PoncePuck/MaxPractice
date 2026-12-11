@@ -271,6 +271,16 @@ namespace MaxPractice
                 // so the try/catch below would not save us.
                 if (__instance == null) return true;
 
+                // A prop's anchor puck never shows one, whatever the setting or the sheet.
+                // Skipping here also saves switching its renderers on below just for the
+                // UpdateIndicator prefix to switch them off again. See
+                // AnchorElevationIndicators.
+                if (AnchorElevationIndicators.IsMuted(__instance))
+                {
+                    AnchorElevationIndicators.Darken(__instance);
+                    return false;
+                }
+
                 // The player has these switched off entirely. Vanilla returns immediately
                 // and both renderers are already disabled - nothing for us to re-enable.
                 if (!__instance.IsVisible) return true;

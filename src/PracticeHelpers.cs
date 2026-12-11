@@ -724,9 +724,20 @@ namespace MaxPractice
         /// cones. Distance is measured on the ice plane; height doesn't matter,
         /// since everything here is sitting on it.
         /// </summary>
-        public static bool IsHandleSpotClear(Vector3 position, float minSeparation)
+        public static bool IsHandleSpotClear(Vector3 position, float minSeparation) =>
+            IsHandleSpotClear(position, minSeparation, null, null);
+
+        /// <summary>
+        /// The same test for a use whose cones are still being planned. Cones of the
+        /// <paramref name="outgoing"/> sets count as gone (they are about to make room - see
+        /// PlayerProps.ConeSetsMakingRoom), and the <paramref name="planned"/> spots count
+        /// as taken.
+        /// </summary>
+        public static bool IsHandleSpotClear(Vector3 position, float minSeparation,
+                                             HashSet<MaxPracticePlugin.ConeSet> outgoing, List<Vector3> planned)
         {
             float minSqr = minSeparation * minSeparation;
+            bool skipOutgoing = outgoing != null && outgoing.Count > 0;
 
             foreach (var kvp in MaxPracticePlugin.HandlePucks)
             {
@@ -736,8 +747,21 @@ namespace MaxPractice
                 foreach (var puck in pucks)
                 {
                     if (puck == null) continue;
+                    if (skipOutgoing && MaxPracticePlugin.ConeSets.TryGetValue(puck, out var set) &&
+                        set != null && outgoing.Contains(set))
+                        continue;
 
                     Vector3 delta = puck.transform.position - position;
+                    delta.y = 0f;
+                    if (delta.sqrMagnitude < minSqr) return false;
+                }
+            }
+
+            if (planned != null)
+            {
+                for (int i = 0; i < planned.Count; i++)
+                {
+                    Vector3 delta = planned[i] - position;
                     delta.y = 0f;
                     if (delta.sqrMagnitude < minSqr) return false;
                 }
@@ -844,7 +868,11 @@ namespace MaxPractice
         public static void ClearShooter(ulong ownerSteamId)
         {
             if (MaxPracticePlugin.PlayerShooter.TryGetValue(ownerSteamId, out var existing) && existing != null)
+            {
+                if (MaxPracticePlugin.HandlePucks.TryGetValue(ownerSteamId, out var pucks) && pucks != null)
+                    pucks.Remove(existing);
                 MaxPracticePlugin.DestroyProp(existing);
+            }
             MaxPracticePlugin.PlayerShooter.Remove(ownerSteamId);
         }
 
@@ -873,6 +901,9 @@ namespace MaxPractice
             if (!MaxPracticePlugin.PlayerShooter.TryGetValue(ownerSteamId, out var puck) || puck == null)
                 return;
 
+            // A passer in its owner's hands is theirs to point (PropCarry).
+            if (PropCarryNetwork.IsCarried(puck)) return;
+
             // Take the lob tilt from the SETTINGS, which is where it is decided, rather than
             // reading it back off the transform we are about to overwrite.
             float pitch = 0f;
@@ -883,6 +914,10 @@ namespace MaxPractice
             }
 
             AimPropAt(puck, target, false, pitch);
+
+            // That is a plain heading and lob tilt again, wherever the passer was set down, so
+            // it goes back to being drawn the usual way - upright, lifted clear of the ice.
+            PropPose.Set(puck, false);
         }
 
         /// <summary>
@@ -933,7 +968,9 @@ namespace MaxPractice
         /// When <paramref name="asCone"/> is set the puck is dressed as a traffic cone
         /// (see ConeAsset) and announced to clients so everyone sees the same thing.
         /// </summary>
-        public static System.Collections.IEnumerator SpawnHandlePuckDelayed(Vector3 position, ulong ownerSteamId, bool asCone = false)
+        /// <param name="set">The /cones or /minefield use this puck belongs to, or null.</param>
+        public static System.Collections.IEnumerator SpawnHandlePuckDelayed(Vector3 position, ulong ownerSteamId, bool asCone = false,
+                                                                            MaxPracticePlugin.ConeSet set = null)
         {
             var puck = SpawnPuckWithCleanup(position, Quaternion.identity, Vector3.zero, false);
             if (puck == null) yield break;
@@ -953,6 +990,7 @@ namespace MaxPractice
             if (!MaxPracticePlugin.HandlePucks.ContainsKey(ownerSteamId))
                 MaxPracticePlugin.HandlePucks[ownerSteamId] = new System.Collections.Generic.List<Puck>();
             MaxPracticePlugin.HandlePucks[ownerSteamId].Add(puck);
+            if (set != null) MaxPracticePlugin.ConeSets[puck] = set;
 
             // Swap it before the initialization delay so nobody sees a puck sitting
             // there for a moment first. withCollision: this is the server, which
@@ -960,7 +998,10 @@ namespace MaxPractice
             if (asCone)
             {
                 MaxPracticePlugin.PropPucks[puck] = PropKind.Cone;
-                ConeAsset.Apply(puck, true);
+                // The owner goes out with the announcement like the shooter's and the net's:
+                // a player is only offered "hold to remove" on cones they put down.
+                MaxPracticePlugin.PropOwner[puck] = ownerSteamId;
+                ConeAsset.Apply(puck, true, FindPlayerBySteamId(ownerSteamId));
                 PropNetwork.Announce();
             }
 

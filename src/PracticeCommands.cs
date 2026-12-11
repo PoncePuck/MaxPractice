@@ -212,6 +212,7 @@ public static class PracticeCommandPatch
                 SendPrivate(ui, clientId, WHITE + "/infinitestamina (/is)" + EC + GREY + " - Toggle infinite stamina" + EC);
                 SendPrivate(ui, clientId, WHITE + "/yoyo" + EC + GREY + " - Yank stick back after a shot to return puck to blade" + EC);
                 SendPrivate(ui, clientId, WHITE + "/pass [fast|slow|lob]" + EC + GREY + " - Set pass point, then /pass to spawn passes" + EC);
+                SendPrivate(ui, clientId, WHITE + "/pass here" + EC + GREY + " - Move the pass point and shooter to your blade, keeping your speed" + EC);
                 SendPrivate(ui, clientId, WHITE + "/unpass" + EC + GREY + " - Clear pass point" + EC);
                 SendPrivate(ui, clientId, WHITE + "/pop" + EC + GREY + " - Pop the last puck you touched upward" + EC);
                 SendPrivate(ui, clientId, WHITE + "/tappass [fast|slow]" + EC + GREY + " - Toggle tap pass (tap stick 3x for pass)" + EC);
@@ -459,7 +460,42 @@ public static class PracticeCommandPatch
                 }
 
                 string speedArg = parts.Length > 1 ? parts[1].ToLowerInvariant() : "";
-                
+
+                // /pass here - put the pass point, and the machine, at your blade WITHOUT
+                // firing, keeping whatever speed and lob you already chose. The prop wheel's
+                // Passer slice sends this: a pick from the wheel puts a prop down (or moves
+                // it), the way the game's own slices do, where plain /pass would fire one.
+                if (speedArg == "here")
+                {
+                    Vector3 bladePos = player.Stick.BladeHandlePosition;
+
+                    float speed = 22f;
+                    bool lob = false;
+                    if (MaxPractice.YoyoManager.PlayerPassSettings.TryGetValue(senderSteam, out var previous) && previous != null)
+                    {
+                        speed = previous.Speed;
+                        lob = previous.IsLob;
+                    }
+
+                    MaxPractice.YoyoManager.PlayerPassSettings[senderSteam] = new MaxPractice.YoyoManager.PassSettings
+                    {
+                        PassFromPosition = bladePos,
+                        Speed = speed,
+                        IsLob = lob
+                    };
+
+                    // Tap pass keeps its own copy of the point - move it with the machine so
+                    // taps do not keep feeding from the spot the player just left.
+                    if (MaxPractice.YoyoManager.PlayerTapPassSettings.TryGetValue(senderSteam, out var tap) && tap != null)
+                        tap.PassFromPosition = bladePos;
+
+                    bool shooterHere = PracticeHelpers.SetShooter(senderSteam, bladePos, player.PlayerBody.transform.position);
+                    SendPrivate(ui, clientId, GREEN + "Spawned a Passer. Use /pass, or /pass fast|slow|lob to change speed." + EC);
+                    if (!shooterHere)
+                        SendPrivate(ui, clientId, RED + "Could not stand the shooter up." + WHITE + " The pass point itself is saved either way, so passes still work. They just fire from the blade point instead of the machine." + EC);
+                    return false;
+                }
+
                 // Check if setting speed or position
                 if (speedArg == "fast" || speedArg == "slow" || speedArg == "lob")
                 {
@@ -967,9 +1003,11 @@ public static class PracticeCommandPatch
                 MaxPracticePlugin.MinefieldUseCount.Clear();
                 MaxPracticePlugin.PropPucks.Clear();
                 MaxPracticePlugin.PropOwner.Clear();
+                MaxPracticePlugin.ConeSets.Clear();
+                PropPose.Clear();   // every prop just went, carried ones included
                 MaxPracticePlugin.PlayerShooter.Clear();
                 MaxPracticePlugin.PlayerMiniNet.Clear();
-                
+
                 // Count traffic before clearing
                 trafficCount = SkaterAI.AISkaters.Count;
                 
@@ -1042,9 +1080,9 @@ public static class PracticeCommandPatch
                             continue;
                         }
 
-                        MaxPracticePlugin.PropPucks.Remove(puck);
-                        MaxPracticePlugin.PropOwner.Remove(puck);
-                        UnityEngine.Object.Destroy(puck.gameObject);
+                        // DestroyProp rather than a bare Destroy: a carried cone's posed flag
+                        // has to go while its network id still names it (PropPose).
+                        MaxPracticePlugin.DestroyProp(puck);
                         handlePucks.RemoveAt(i);
                         count++;
                     }
@@ -1144,26 +1182,22 @@ public static class PracticeCommandPatch
                 return false;
             }
 
-            // /cones - spawn cones (pucks in a line) - limited to 2 uses
+            // /cones - spawn cones (pucks in a line). Past the per-player limit the oldest
+            // line is taken away to make room, the way the game's own props work.
             if (cmd == "/cones")
             {
                 if (!cfg.EnableCones)
                 {
                     return false;
                 }
-                
-                // Check how many times player has used /cones
-                int useCount = 0;
-                if (MaxPracticePlugin.HandleUseCount.TryGetValue(senderSteam, out int count))
-                    useCount = count;
-                
+
+                // A limit of zero turns the feature off, so it stays as quiet as EnableCones.
                 int maxUses = cfg.ConesPerPlayer;
-                if (useCount >= maxUses)
+                if (maxUses <= 0)
                 {
-                    SendPrivate(ui, clientId, RED + $"You've used /cones {useCount}/{maxUses} times! Use /clearcones first." + EC);
                     return false;
                 }
-                
+
                 var playerBody = player.PlayerBody;
                 if (playerBody == null)
                 {
@@ -1198,15 +1232,21 @@ public static class PracticeCommandPatch
                     return false;
                 }
 
-                // Spawn cones in a straight line in front of player (with delayed freeze)
+                // At the limit, the oldest line comes up before this one goes down, like the
+                // game's own props, a second /mininet, or /pass here. Its spots count as free
+                // for the new line, but it only comes up once the new line has somewhere to
+                // go. With no room even so, the player keeps it.
+                HashSet<MaxPracticePlugin.ConeSet> outgoing = PlayerProps.ConeSetsMakingRoom(senderSteam, false, maxUses);
+                var spots = new List<Vector3>(puckCount);
+
+                // A straight line in front of the player.
                 for (int i = 0; i < puckCount; i++)
                 {
                     float distance = 2f + (i * spacing);
 
                     // A slot that lands on an existing cone gets pushed further down
-                    // the line rather than stacking on top of it.
-                    Vector3 spawnPos = Vector3.zero;
-                    bool placed = false;
+                    // the line rather than stacking on top of it. One with nowhere clear
+                    // left along the line is skipped.
                     for (int attempt = 0; attempt < PracticeConstants.ConeSpotAttempts; attempt++)
                     {
                         Vector3 candidate = playerPos + forward * (distance + attempt * PracticeConstants.ConeLineNudge);
@@ -1215,25 +1255,41 @@ public static class PracticeCommandPatch
                         candidate.x = Mathf.Clamp(candidate.x, xMin, xMax);
                         candidate.z = Mathf.Clamp(candidate.z, zMin, zMax);
 
-                        if (!PracticeHelpers.IsHandleSpotClear(candidate, PracticeConstants.MinConeSeparation))
+                        if (!PracticeHelpers.IsHandleSpotClear(candidate, PracticeConstants.MinConeSeparation, outgoing, spots))
                             continue;
 
-                        spawnPos = candidate;
-                        placed = true;
+                        spots.Add(candidate);
                         break;
                     }
+                }
 
-                    if (!placed) continue; // nowhere clear left along this line
+                if (spots.Count == 0)
+                {
+                    SendPrivate(ui, clientId, RED + "No clear space for cones. Move somewhere emptier." + EC);
+                    return false;
+                }
 
-                    // Use delayed spawn - puck spawns normal, then freezes after 0.15s.
-                    // asCone dresses it in the cone mesh (ConeVisuals config toggle).
-                    gameMgr.StartCoroutine(PracticeHelpers.SpawnHandlePuckDelayed(spawnPos, senderSteam, cfg.ConeVisuals));
-                    spawned++;
+                int useCount = PlayerProps.MakeRoomForConeSet(senderSteam, false, maxUses);
+
+                // Every cone from this use shares one set, so removing them one at a time
+                // gives the use back once the last of them is gone (PracticePropRemoval).
+                var coneSet = new MaxPracticePlugin.ConeSet { Minefield = false };
+
+                // Delayed spawn - each puck spawns normal, then freezes after 0.15s. asCone
+                // dresses it in the cone mesh (ConeVisuals config toggle). The puck itself is
+                // spawned inside StartCoroutine, before the coroutine's first wait, and joins
+                // the owner's list there, so the list growing is what counts a cone as down.
+                MaxPracticePlugin.HandlePucks.TryGetValue(senderSteam, out List<Puck> owned);
+                foreach (Vector3 spot in spots)
+                {
+                    int before = owned != null ? owned.Count : 0;
+                    gameMgr.StartCoroutine(PracticeHelpers.SpawnHandlePuckDelayed(spot, senderSteam, cfg.ConeVisuals, coneSet));
+                    if (owned == null || owned.Count > before) spawned++;
                 }
 
                 if (spawned == 0)
                 {
-                    SendPrivate(ui, clientId, RED + "No clear space for cones. Move somewhere emptier." + EC);
+                    SendPrivate(ui, clientId, RED + "Could not spawn cones." + EC);
                     return false;
                 }
 
@@ -1242,7 +1298,7 @@ public static class PracticeCommandPatch
                 int newUseCount = useCount + 1;
 
                 string coneShort = spawned < puckCount ? $" ({puckCount - spawned} skipped, no room)" : "";
-                SendPrivate(ui, clientId, GREEN + $"Spawned {spawned} cones!{coneShort} ({newUseCount}/{maxUses} uses) Use /clearcones to remove." + EC);
+                SendPrivate(ui, clientId, GREEN + $"Spawned Frozen Cones." + EC);
                 return false;
             }
 
@@ -1309,8 +1365,7 @@ public static class PracticeCommandPatch
                 bool replacing = false;
                 if (MaxPracticePlugin.PlayerMiniNet.TryGetValue(senderSteam, out var oldNet) && oldNet != null)
                 {
-                    MaxPracticePlugin.DestroyProp(oldNet);
-                    MaxPracticePlugin.PlayerMiniNet.Remove(senderSteam);
+                    PlayerProps.RemoveMiniNet(senderSteam);
                     replacing = true;
                 }
 
@@ -1330,7 +1385,7 @@ public static class PracticeCommandPatch
                 }
 
                 MaxPracticePlugin.PlayerMiniNet[senderSteam] = netPuck;
-                SendPrivate(ui, clientId, GREEN + "Mini net up! It eats any puck you put in it. Use /clearmininet to remove." + EC);
+                SendPrivate(ui, clientId, GREEN + "Mini net placed." + EC);
                 return false;
             }
 
@@ -1339,8 +1394,7 @@ public static class PracticeCommandPatch
             {
                 if (MaxPracticePlugin.PlayerMiniNet.TryGetValue(senderSteam, out var myNet) && myNet != null)
                 {
-                    MaxPracticePlugin.DestroyProp(myNet);
-                    MaxPracticePlugin.PlayerMiniNet.Remove(senderSteam);
+                    PlayerProps.RemoveMiniNet(senderSteam);
                     StampClearCooldown(senderSteam);
                     SendPrivate(ui, clientId, WHITE + "Mini net removed." + EC);
                 }
@@ -1351,27 +1405,22 @@ public static class PracticeCommandPatch
                 return false;
             }
 
-            // /handle - spawn 10 random pucks around player for stickhandling - limited to 2 uses
+            // /handle - spawn 10 random pucks around player for stickhandling. Past the
+            // per-player limit the oldest minefield is taken away to make room, as with /cones.
             if (cmd == "/minefield" || cmd == "/handle")
             {
                 if (!cfg.EnableMinefield)
                 {
                     return false;
                 }
-                
-                // Check how many times player has used /handle (separate counter)
-                int useCount = 0;
-                // Own dictionary, not HandleUseCount[senderSteam + 1] - see MinefieldUseCount.
-                if (MaxPracticePlugin.MinefieldUseCount.TryGetValue(senderSteam, out int count))
-                    useCount = count;
-                
+
+                // A limit of zero turns the feature off, so it stays as quiet as EnableMinefield.
                 int maxUses = cfg.MinefieldPerPlayer;
-                if (useCount >= maxUses)
+                if (maxUses <= 0)
                 {
-                    SendPrivate(ui, clientId, RED + $"You've used /minefield {useCount}/{maxUses} times! Use /clearminefield first." + EC);
                     return false;
                 }
-                
+
                 var playerBody = player.PlayerBody;
                 if (playerBody == null)
                 {
@@ -1400,14 +1449,19 @@ public static class PracticeCommandPatch
                     return false;
                 }
 
-                // Scatter 10 cones around the player (3-6m radius) with delayed freeze.
+                // At the limit the oldest minefield makes room, as in /cones: its spots count
+                // as free, and it only comes up once the new one has somewhere to go. Counted
+                // in MinefieldUseCount, not HandleUseCount[senderSteam + 1]: see
+                // MinefieldUseCount.
+                HashSet<MaxPracticePlugin.ConeSet> outgoing = PlayerProps.ConeSetsMakingRoom(senderSteam, true, maxUses);
+                var spots = new List<Vector3>(puckCount);
+
+                // Scatter 10 cones around the player (3-6m radius).
                 // Re-roll a spot that lands too close to something already down -
                 // random scatter clusters, and a pile of overlapping cones is
                 // useless to stickhandle through.
                 for (int i = 0; i < puckCount; i++)
                 {
-                    Vector3 spawnPos = Vector3.zero;
-                    bool placed = false;
                     for (int attempt = 0; attempt < PracticeConstants.ConeSpotAttempts; attempt++)
                     {
                         float angle = UnityEngine.Random.Range(0f, 360f) * Mathf.Deg2Rad;
@@ -1420,25 +1474,38 @@ public static class PracticeCommandPatch
                         candidate.x = Mathf.Clamp(candidate.x, xMin, xMax);
                         candidate.z = Mathf.Clamp(candidate.z, zMin, zMax);
 
-                        if (!PracticeHelpers.IsHandleSpotClear(candidate, PracticeConstants.MinConeSeparation))
+                        if (!PracticeHelpers.IsHandleSpotClear(candidate, PracticeConstants.MinConeSeparation, outgoing, spots))
                             continue;
 
-                        spawnPos = candidate;
-                        placed = true;
+                        spots.Add(candidate);
                         break;
                     }
+                    // Nothing clear after every re-roll: this patch of ice is full, skip it.
+                }
 
-                    if (!placed) continue; // this patch of ice is full
+                if (spots.Count == 0)
+                {
+                    SendPrivate(ui, clientId, RED + "No clear space around you. Move somewhere emptier." + EC);
+                    return false;
+                }
 
-                    // Use delayed spawn - puck spawns normal, then freezes after 0.15s.
-                    // asCone dresses it in the cone mesh (ConeVisuals config toggle).
-                    gameMgr.StartCoroutine(PracticeHelpers.SpawnHandlePuckDelayed(spawnPos, senderSteam, cfg.ConeVisuals));
-                    spawned++;
+                int useCount = PlayerProps.MakeRoomForConeSet(senderSteam, true, maxUses);
+
+                // One set for the whole minefield - see the note in /cones.
+                var mineSet = new MaxPracticePlugin.ConeSet { Minefield = true };
+
+                // Delayed spawn, counted by the owner's list growing - see /cones.
+                MaxPracticePlugin.HandlePucks.TryGetValue(senderSteam, out List<Puck> owned);
+                foreach (Vector3 spot in spots)
+                {
+                    int before = owned != null ? owned.Count : 0;
+                    gameMgr.StartCoroutine(PracticeHelpers.SpawnHandlePuckDelayed(spot, senderSteam, cfg.ConeVisuals, mineSet));
+                    if (owned == null || owned.Count > before) spawned++;
                 }
 
                 if (spawned == 0)
                 {
-                    SendPrivate(ui, clientId, RED + "No clear space around you. Move somewhere emptier." + EC);
+                    SendPrivate(ui, clientId, RED + "Could not spawn minefield." + EC);
                     return false;
                 }
 
@@ -1448,7 +1515,7 @@ public static class PracticeCommandPatch
 
                 string mineShort = spawned < puckCount ? $" ({puckCount - spawned} skipped, no room)" : "";
                 string mineNoun = cfg.ConeVisuals ? "cones" : "handling pucks";
-                SendPrivate(ui, clientId, GREEN + $"Spawned {spawned} {mineNoun}!{mineShort} ({newUseCount}/{maxUses} uses) Use /clearminefield to remove." + EC);
+                SendPrivate(ui, clientId, GREEN + $"Spawned Minefield Cones." + EC);
                 return false;
             }
 
