@@ -35,6 +35,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -62,6 +63,12 @@ namespace MaxPractice
         /// </summary>
         private static readonly HashSet<VisualElement> _hidden = new HashSet<VisualElement>();
 
+        /// <summary>
+        /// Puck dots of prop anchor pucks, held hidden for as long as the prop stands.
+        /// Kept apart from <see cref="_hidden"/>, which empties whenever there are no sheets.
+        /// </summary>
+        private static readonly HashSet<VisualElement> _anchorDots = new HashSet<VisualElement>();
+
         private static bool _warned;
 
         /// <summary>Skip the patch rather than break PatchAll if the method ever moves.</summary>
@@ -79,6 +86,13 @@ namespace MaxPractice
         internal static void Reset()
         {
             RestoreAll();
+            foreach (VisualElement element in _anchorDots)
+            {
+                if (element == null) continue;
+                try { element.style.display = DisplayStyle.Flex; }
+                catch { }
+            }
+            _anchorDots.Clear();
             _localSheet = 0;
             _localSheetFrame = -1;
         }
@@ -87,6 +101,25 @@ namespace MaxPractice
         {
             try
             {
+                // A prop's anchor puck is drawn by its game minimap icon instead (see
+                // GamePropVisuals) - its own puck dot would sit underneath that icon.
+                //
+                // Not through Hide: with no sheets up, the next ordinary dot this frame
+                // empties _hidden through RestoreAll, which put the anchor dot straight
+                // back - untranslated, at the map's corner - before the frame rendered.
+                if (MinimapAnchorDots.IsAnchorDot(element))
+                {
+                    // First sight of this dot: drop those of props since removed, whose
+                    // rows the minimap has already taken off the map.
+                    if (_anchorDots.Add(element)) _anchorDots.RemoveWhere(e => e == null || e.panel == null);
+                    element.style.display = DisplayStyle.None;
+                    return false;
+                }
+
+                // No longer an anchor (its prop went, the puck stayed): the game's again.
+                if (_anchorDots.Count > 0 && _anchorDots.Remove(element))
+                    element.style.display = DisplayStyle.Flex;
+
                 if (!RinkSheets.HasAnnouncedSheets)
                 {
                     // Last sheet just came down - everyone is back on the arena rink.
@@ -125,7 +158,7 @@ namespace MaxPractice
         /// RinkCloneVisuals does: it follows the player anyway, and it keeps working while
         /// spectating, in a replay, or before a body has spawned.
         /// </summary>
-        private static int LocalSheet()
+        internal static int LocalSheet()
         {
             if (_localSheetFrame == Time.frameCount) return _localSheet;
             _localSheetFrame = Time.frameCount;
@@ -147,7 +180,7 @@ namespace MaxPractice
         /// When sticks are switched off the game sets None and skips the translate
         /// entirely, so this never overrides that setting.
         /// </summary>
-        private static void Hide(VisualElement element)
+        internal static void Hide(VisualElement element)
         {
             if (element == null) return;
             _hidden.Add(element);
@@ -158,7 +191,7 @@ namespace MaxPractice
         /// Only touch display for a dot we are actually holding down. Dots that were never
         /// hidden are left exactly as the game styled them.
         /// </summary>
-        private static void Show(VisualElement element)
+        internal static void Show(VisualElement element)
         {
             if (element == null) return;
             if (!_hidden.Remove(element)) return;
@@ -174,6 +207,113 @@ namespace MaxPractice
                 catch { }
             }
             _hidden.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Remembers which minimap puck dot belongs to which puck, so the dot of a prop's
+    /// anchor puck can be hidden. The game hands ApplyMinimapTranslate only the element,
+    /// and the element is created once per puck here.
+    /// </summary>
+    [HarmonyPatch(typeof(UIMinimap), "CreatePuck")]
+    internal static class MinimapAnchorDots
+    {
+        private static readonly ConditionalWeakTable<VisualElement, Puck> _dots =
+            new ConditionalWeakTable<VisualElement, Puck>();
+
+        internal static bool Prepare() => AccessTools.Method(typeof(UIMinimap), "CreatePuck") != null;
+
+        private static void Postfix(Puck puck, VisualElement __result)
+        {
+            if (__result == null || puck == null) return;
+            _dots.Remove(__result);
+            _dots.Add(__result, puck);
+        }
+
+        internal static bool IsAnchorDot(VisualElement element)
+        {
+            if (element == null || GamePropVisuals.MarkedAnchors.Count == 0) return false;
+            return _dots.TryGetValue(element, out Puck puck) && puck != null &&
+                   GamePropVisuals.MarkedAnchors.Contains(puck);
+        }
+    }
+
+    /// <summary>
+    /// The sheet treatment MinimapSheetView gives dots, for minimap MARKERS - the game's
+    /// prop icons, which MaxPractice's cones and shooters now carry. Markers are placed by
+    /// MinimapMarkerRow.Follow through UIMinimap.GetMinimapOffset, not through
+    /// ApplyMinimapTranslate, so the dot prefix never sees them.
+    ///
+    /// Follow is wrapped: a marker on another sheet is hidden and skipped, and one on your
+    /// sheet has the sheet origin taken off the position GetMinimapOffset receives - only
+    /// for the duration of that one Follow call.
+    /// </summary>
+    [HarmonyPatch(typeof(MinimapMarkerRow), "Follow")]
+    internal static class MinimapMarkerSheetView
+    {
+        private static readonly AccessTools.FieldRef<MinimapMarkerRow, MinimapMarker> MarkerRef = TryMarkerRef();
+
+        // Built through a guard, not straight in the initialiser: FieldRefAccess throws when
+        // the field is gone, and a throwing type initialiser would fail before Prepare could
+        // turn the patch down.
+        private static AccessTools.FieldRef<MinimapMarkerRow, MinimapMarker> TryMarkerRef()
+        {
+            try
+            {
+                return AccessTools.Field(typeof(MinimapMarkerRow), "marker") != null
+                    ? AccessTools.FieldRefAccess<MinimapMarkerRow, MinimapMarker>("marker")
+                    : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool _rebasing;
+        private static Vector3 _rebase;
+
+        internal static bool Prepare() =>
+            AccessTools.Method(typeof(MinimapMarkerRow), "Follow") != null &&
+            MarkerRef != null &&
+            AccessTools.Method(typeof(UIMinimap), "GetMinimapOffset") != null;
+
+        private static bool Prefix(MinimapMarkerRow __instance)
+        {
+            _rebasing = false;
+            try
+            {
+                if (!RinkSheets.HasAnnouncedSheets) return true;
+
+                MinimapMarker marker = MarkerRef(__instance);
+                if (marker == null) return true;
+
+                int local = MinimapSheetView.LocalSheet();
+                if (RinkSheets.VisibleSheetFor(marker.transform.position) != local)
+                {
+                    MinimapSheetView.Hide(__instance.Root);
+                    return false;
+                }
+
+                MinimapSheetView.Show(__instance.Root);
+                _rebase = RinkSheets.AnnouncedOrigin(local);
+                _rebasing = true;
+            }
+            catch { }
+            return true;
+        }
+
+        private static void Finalizer() => _rebasing = false;
+
+        [HarmonyPatch(typeof(UIMinimap), "GetMinimapOffset")]
+        internal static class Rebase
+        {
+            internal static bool Prepare() => AccessTools.Method(typeof(UIMinimap), "GetMinimapOffset") != null;
+
+            private static void Prefix(ref Vector3 worldPosition)
+            {
+                if (_rebasing) worldPosition -= _rebase;
+            }
         }
     }
 }

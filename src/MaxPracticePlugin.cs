@@ -64,12 +64,58 @@ public class MaxPracticePlugin : IPuckPlugin
     public static Dictionary<ulong, Puck> PlayerShooter = new Dictionary<ulong, Puck>();
     public static Dictionary<ulong, Puck> PlayerMiniNet = new Dictionary<ulong, Puck>();
 
-    /// <summary>Despawn a prop puck and forget it. Safe to call with null.</summary>
+    /// <summary>One /cones or /minefield use. The cones it put down all share the one instance.</summary>
+    public sealed class ConeSet
+    {
+        public bool Minefield;
+    }
+
+    // Which use each cone came from, so taking away the last cone of a use one at a time
+    // (holding Use on it - see PracticePropRemoval) gives that use back. Only read then. Dead
+    // keys are reaped in PropNetwork.PruneDead with the other prop registries.
+    public static Dictionary<Puck, ConeSet> ConeSets = new Dictionary<Puck, ConeSet>();
+
+    /// <summary>True while any cone put down by <paramref name="set"/>'s use is still on the ice.</summary>
+    public static bool AnyConeLeftIn(ConeSet set)
+    {
+        foreach (var kvp in ConeSets)
+        {
+            if (kvp.Key != null && ReferenceEquals(kvp.Value, set)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Despawn a prop puck and forget it. Safe to call with null.
+    ///
+    /// Despawned on the spot, the way the game's PuckManager despawns a puck, rather than
+    /// destroyed. A destroyed puck stays in the game's puck registry until the end of the
+    /// frame, so a command that takes an old prop away and puts a new one down in the same
+    /// frame would still count the old one against the puck limit. The caller still has to
+    /// take the puck out of HandlePucks, because a despawned puck passes "!= null" until the
+    /// end of the frame too.
+    /// </summary>
     public static void DestroyProp(Puck puck)
     {
         if (puck == null) return;
+        // While its network id still names it: ids are recycled after a despawn.
+        MaxPractice.PropPose.Forget(puck);
         PropPucks.Remove(puck);
         PropOwner.Remove(puck);
+        ConeSets.Remove(puck);
+
+        try
+        {
+            NetworkObject netObj = puck.NetworkObject;
+            NetworkManager nm = NetworkManager.Singleton;
+            if (netObj != null && netObj.IsSpawned && nm != null && nm.IsServer)
+            {
+                netObj.Despawn();
+                return;
+            }
+        }
+        catch { }
+
         try
         {
             if (puck.gameObject != null) UnityEngine.Object.Destroy(puck.gameObject);
@@ -407,6 +453,21 @@ public class MaxPracticePlugin : IPuckPlugin
             try { MaxPractice.MinimapSheetView.Reset(); }
             catch { }
 
+            // Off the prop wheel before the patches that route its picks are removed - a
+            // practice slice left behind would send a game prop request for a type the
+            // server has no prefab for.
+            try
+            {
+                MaxPractice.PropWheel.Dispose();
+                MaxPractice.PropWheelNetwork.Shutdown();
+                MaxPractice.PropRemovalNetwork.Shutdown();
+                // Before the input patches go: a carry left running would keep Track and
+                // the blade angle keys turned over to a prop nobody can put down.
+                MaxPractice.PropCarry.Dispose();
+                MaxPractice.PropCarryNetwork.Shutdown();
+            }
+            catch { }
+
             try
             {
                 MaxPractice.PropNetwork.Shutdown();
@@ -417,9 +478,12 @@ public class MaxPracticePlugin : IPuckPlugin
                 MaxPractice.ConeAsset.Dispose();
                 MaxPractice.ShooterAsset.Dispose();
                 MaxPractice.MiniNetAsset.Dispose();
+                MaxPractice.GamePropVisuals.Dispose();
+                MaxPractice.AnchorElevationIndicators.Clear();
                 MaxPractice.PropStyle.Dispose();
                 PropPucks.Clear();
                 PropOwner.Clear();
+                ConeSets.Clear();
                 PlayerShooter.Clear();
                 PlayerMiniNet.Clear();
             }

@@ -431,6 +431,36 @@ namespace MaxPractice
 
         public static readonly Vector3 MuzzleLocal = new Vector3(0f, 0.09f, 0f);
 
+        // Outer size of the procedural machine, rollers and skids included: x +/-0.275,
+        // z -0.39..+0.15 once the parts' -0.15 offset is applied, y 0..0.68. The game's
+        // shooter is scaled to fit inside this box, so it takes up the same room on the
+        // ice - and the same room in front of a net - as the machine it replaces.
+        private static readonly Vector3 PracticeMachineSize = new Vector3(0.55f, 0.68f, 0.54f);
+
+        /// <summary>
+        /// Set above 0 to force a scale on the game's shooter instead of fitting it to
+        /// <see cref="PracticeMachineSize"/>.
+        /// </summary>
+        private const float GameAssetScaleOverride = 0f;
+
+        private static float GameAssetScale(Vector3 size)
+        {
+            if (GameAssetScaleOverride > 0f) return GameAssetScaleOverride;
+
+            float s = float.MaxValue;
+            if (size.x > 1e-4f) s = Mathf.Min(s, PracticeMachineSize.x / size.x);
+            if (size.y > 1e-4f) s = Mathf.Min(s, PracticeMachineSize.y / size.y);
+            if (size.z > 1e-4f) s = Mathf.Min(s, PracticeMachineSize.z / size.z);
+            return s == float.MaxValue ? 1f : s;
+        }
+
+        /// <summary>
+        /// The passer's minimap icon, as a fraction of the game's (PropMinimapIcons). The
+        /// game's machine shrinks into PracticeMachineSize at about 0.4 of its length, so its
+        /// icon shrinks too, though less than that, so the triangle still reads as one.
+        /// </summary>
+        private static readonly Vector2 MinimapIconScale = new Vector2(0.6f, 0.6f);
+
         private static readonly Color BodyColor = new Color(0.16f, 0.17f, 0.2f);
 
         private static readonly Color TrimColor = new Color(0.25f, 0.77f, 0.63f);
@@ -475,16 +505,50 @@ namespace MaxPractice
                     // announcement often lands before the owner's Player object has
                     // replicated, so this is where a shooter picks up its colour and name.
                     existing.ApplyOwner(owner);
+                    PracticePropRemoval.Attach(existing.gameObject, puck, owner);
                     return true;
                 }
 
                 GameObject gameObject = new GameObject("MaxPractice_Shooter");
                 gameObject.layer = 0;
+                // Inactive until the minimap marker is configured - see
+                // GamePropVisuals.AddMinimapMarker.
+                gameObject.SetActive(false);
                 gameObject.transform.SetParent(puck.transform, worldPositionStays: false);
                 MiniNetAsset.NeutralisePuckScale(gameObject.transform, puck);
 
                 GameObject trim = null;
+                float rearOverhang = ShooterVisual.DefaultRearOverhang;
+                bool usingGameAsset = false;
+
                 if (PropStyle.HasGraphics)
+                {
+                    // The game's own puck shooter, shrunk to the practice machine's size.
+                    // Visual only: no colliders (the practice shooter never had any) and
+                    // none of the game machine's panel, carrying or auto-fire behaviour.
+                    var clone = GamePropVisuals.Build(PropType.PuckShooter, gameObject.transform, true, -1, null, out var info);
+                    if (clone != null && info.Renderers > 0)
+                    {
+                        Bounds b = info.Bounds;
+                        float s = GameAssetScale(b.size);
+
+                        // Where the game's machine fires from; failing that, the middle of
+                        // its front face. That point goes on the visual origin, which is
+                        // where TryGetMuzzle (MuzzleLocal) launches passes from.
+                        Vector3 m = info.Muzzle ?? new Vector3(b.center.x, b.min.y, b.max.z);
+
+                        clone.transform.localScale = Vector3.one * s;
+                        clone.transform.localPosition = new Vector3(-m.x * s, -b.min.y * s, -m.z * s);
+                        rearOverhang = Mathf.Max(0f, (m.z - b.min.z) * s);
+                        usingGameAsset = true;
+                    }
+                    else if (clone != null)
+                    {
+                        UnityEngine.Object.DestroyImmediate(clone);
+                    }
+                }
+
+                if (PropStyle.HasGraphics && !usingGameAsset)
                 {
                     BuildMeshes();
                     Vector3 localPosition = new Vector3(0f, 0f, -0.15f);
@@ -495,9 +559,14 @@ namespace MaxPractice
                 }
 
                 var visual = gameObject.AddComponent<ShooterVisual>();
+                visual.SetRearOverhang(rearOverhang);
+                visual.BindMarker(GamePropVisuals.AddMinimapMarker(gameObject, PropType.PuckShooter, puck, MinimapIconScale));
+                gameObject.SetActive(true);
+
                 visual.Init(puck);
                 visual.BindTrim(trim);
                 visual.ApplyOwner(owner);
+                PracticePropRemoval.Attach(gameObject, puck, owner);
                 return true;
             }
             catch (Exception ex)
@@ -505,6 +574,29 @@ namespace MaxPractice
                 Debug.LogWarning("[MaxPractice] Failed to apply shooter: " + ex.Message);
                 return false;
             }
+        }
+
+        /// <summary>
+        /// The machine for a prop wheel preview (see PropWheel): the game's shooter when
+        /// there is one, the procedural machine otherwise. The preview frames whatever it is
+        /// given, so the game model is left at its own size here.
+        /// </summary>
+        internal static void AddPreviewShooter(Transform parent)
+        {
+            var clone = GamePropVisuals.Build(PropType.PuckShooter, parent, true, -1, null, out var info);
+            if (clone != null && info.Renderers > 0)
+            {
+                Bounds b = info.Bounds;
+                clone.transform.localPosition = new Vector3(-b.center.x, -b.min.y, -b.center.z);
+                return;
+            }
+            if (clone != null) UnityEngine.Object.DestroyImmediate(clone);
+
+            BuildMeshes();
+            Vector3 offset = new Vector3(0f, 0f, -0.15f);
+            PropStyle.AddPart(parent.gameObject, "Body", _body, PropStyle.Get("MP_ShooterBody", BodyColor, 0.35f, 0.2f), 0).transform.localPosition = offset;
+            PropStyle.AddPart(parent.gameObject, "Trim", _trim, TrimMaterialFor(null), 0).transform.localPosition = offset;
+            PropStyle.AddPart(parent.gameObject, "Rollers", _rubber, PropStyle.Get("MP_ShooterRubber", RubberColor, 0.1f), 0).transform.localPosition = offset;
         }
 
         /// <summary>
@@ -599,8 +691,23 @@ namespace MaxPractice
             m = null;
         }
     }
-    public class ShooterVisual : MonoBehaviour
+    public class ShooterVisual : MonoBehaviour, ITeamMember, IPosableVisual
     {
+        /// <summary>Base on the ice under the anchor, turned with it - see Snap.</summary>
+        Vector3 IPosableVisual.PosedOffset => new Vector3(0f, GroundClearance - AnchorClearance, 0f);
+
+        private Player _owner;
+        private MinimapMarker _marker;
+        private PlayerTeam _paintedTeam = PlayerTeam.None;
+
+        /// <summary>Owner's team, for the minimap icon's colour.</summary>
+        public PlayerTeam Team => _owner != null ? PracticeHelpers.GetPlayerTeam(_owner) : PlayerTeam.None;
+
+        internal void BindMarker(MinimapMarker marker) => _marker = marker;
+
+        /// <summary>Measured from whichever model was built - see ShooterAsset.Apply.</summary>
+        internal void SetRearOverhang(float metres) => _rearOverhang = metres;
+
         private Puck _puck;
 
         private Transform _puckTransform;
@@ -615,10 +722,13 @@ namespace MaxPractice
         /// </summary>
         internal const float AnchorClearance = 0.08f;
 
-        /// <summary>How far the chassis reaches BEHIND the visual origin: the parts are
-        /// offset -0.15 in z and the chassis box runs back to -0.24, so 0.39. Used to work
-        /// out how much to lift the machine when it is pitched up.</summary>
-        private const float RearOverhang = 0.39f;
+        /// <summary>How far the procedural chassis reaches BEHIND the visual origin: the
+        /// parts are offset -0.15 in z and the chassis box runs back to -0.24, so 0.39. Used
+        /// to work out how much to lift the machine when it is pitched up. The game's model
+        /// replaces it with its own measurement.</summary>
+        internal const float DefaultRearOverhang = 0.39f;
+
+        private float _rearOverhang = DefaultRearOverhang;
 
         private const float MaxPitchDegrees = 35f;
 
@@ -643,6 +753,14 @@ namespace MaxPractice
         public void ApplyOwner(Player owner)
         {
             if (owner == null) return;
+
+            _owner = owner;
+            PlayerTeam team = Team;
+            if (team != _paintedTeam)
+            {
+                _paintedTeam = team;
+                GamePropVisuals.Repaint(_marker);
+            }
 
             if (_trim != null)
             {
@@ -691,6 +809,10 @@ namespace MaxPractice
             // players cannot hit an invisible puck is a server-side job.
             if (PropStyle.HasGraphics)
             {
+                // Before the sweep, so the height marker's two renderers stay out of
+                // _hidden and OnDestroy never switches them back on.
+                AnchorElevationIndicators.Mute(_puck);
+
                 Renderer[] componentsInChildren = _puck.GetComponentsInChildren<Renderer>(includeInactive: true);
                 foreach (Renderer renderer in componentsInChildren)
                 {
@@ -731,6 +853,16 @@ namespace MaxPractice
 
         private void Snap()
         {
+            // Carried and set down by hand (PropPose): rigidly on the anchor, however it was
+            // turned - no clamp, no lift, exactly what the player saw when they let go.
+            if (PropPose.TryGetPose(_puck, _puckTransform, out Vector3 posedAt, out Quaternion posedRotation))
+            {
+                Vector3 posed = posedAt + posedRotation * new Vector3(0f, GroundClearance - AnchorClearance, 0f);
+                if ((base.transform.position - posed).sqrMagnitude > 1E-08f) base.transform.position = posed;
+                if (Quaternion.Angle(base.transform.rotation, posedRotation) > 0.05f) base.transform.rotation = posedRotation;
+                return;
+            }
+
             Vector3 position = _puckTransform.position;
 
             // Pitch comes from the anchor puck: the server tilts it for a lob, and the
@@ -755,7 +887,7 @@ namespace MaxPractice
 
             // Tilting about the origin swings the chassis' rear corner down through the
             // ice, so lift by exactly how far it drops.
-            float lift = Mathf.Abs(Mathf.Sin(pitch * Mathf.Deg2Rad)) * RearOverhang;
+            float lift = Mathf.Abs(Mathf.Sin(pitch * Mathf.Deg2Rad)) * _rearOverhang;
 
             Vector3 vector = new Vector3(position.x, iceY + GroundClearance + lift, position.z);
             if ((base.transform.position - vector).sqrMagnitude > 1E-08f)
@@ -787,6 +919,7 @@ namespace MaxPractice
             }
             _hidden.Clear();
             _disabled.Clear();
+            AnchorElevationIndicators.Release(_puck);
         }
     }
     public static class MiniNetAsset
@@ -800,6 +933,14 @@ namespace MaxPractice
         public const float Height = 0.8f;
 
         public const float Depth = 0.55f;
+
+        /// <summary>
+        /// The net's minimap icon, as a fraction of the game's (PropMinimapIcons). The game
+        /// has no net icon, so this is its square drawn as a goal mouth seen from above:
+        /// as wide as a cone's icon and about half as deep, like the net (1.0 x 0.55 m from
+        /// the rink's goal, Width x Depth for the built-in one).
+        /// </summary>
+        private static readonly Vector2 MinimapIconScale = new Vector2(1f, 0.55f);
 
         private const float PostR = 0.032f;
 
@@ -843,6 +984,7 @@ namespace MaxPractice
                     // before the owner's Player object has replicated, so this is where an
                     // already-built net picks up its colour and name.
                     existingVisual.ApplyOwner(owner);
+                    PracticePropRemoval.Attach(existingVisual.gameObject, puck, owner);
                     return true;
                 }
 
@@ -860,10 +1002,17 @@ namespace MaxPractice
                 }
 
                 var visual = gameObject.AddComponent<MiniNetVisual>();
+
+                // After the visual, which the marker takes its team from. Turned with the
+                // net, so the rectangle lies the way the goal mouth does.
+                visual.BindMarker(GamePropVisuals.AddMinimapMarker(gameObject, MinimapIconShape.Square, true, puck,
+                                                                   MinimapIconScale));
+
                 visual.Init(puck, withCollision, gameObject2 != null);
                 visual.BindClone(gameObject2);
                 visual.BindFrame(fallbackFrame);
                 visual.ApplyOwner(owner);
+                PracticePropRemoval.Attach(gameObject, puck, owner);
                 return true;
             }
             catch (Exception ex)
@@ -871,6 +1020,75 @@ namespace MaxPractice
                 Debug.LogWarning("[MaxPractice] Failed to apply mini net: " + ex.Message);
                 return false;
             }
+        }
+
+        /// <summary>
+        /// The net for a prop wheel preview (see PropWheel): the same copy of the rink's goal the
+        /// ice gets when there is one, the built-in net otherwise. Turned round to show its mouth
+        /// - the preview looks at every model from its +Z side, and a net's mouth faces -Z.
+        ///
+        /// The preview copies MeshFilters, and the rink's goal frame is statically batched, so on
+        /// the ice it is drawn by BatchedPartDrawer, which the preview would not see. Here each
+        /// batched part is copied out into a mesh of its own instead (BatchedMeshCopy). If one
+        /// will not copy, the whole preview falls back to the built-in net rather than show a net
+        /// with no frame.
+        /// </summary>
+        internal static void AddPreviewNet(Transform parent)
+        {
+            var holder = new GameObject("Net");
+            holder.transform.SetParent(parent, false);
+            holder.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+
+            if (TryAddPreviewGameNet(holder)) return;
+
+            BuildFallbackMeshes();
+            PropStyle.AddPart(holder, "Frame", _frame, FrameMaterialFor(null), 0);
+            PropStyle.AddPart(holder, "Netting", _netting, PropStyle.Get("MP_NetMesh", MeshColor, 0.1f), 0);
+        }
+
+        private static bool TryAddPreviewGameNet(GameObject holder)
+        {
+            // The once-a-session "mini net build" dump is for the first real net, not this one.
+            bool logged = _loggedDiagnostics;
+            _loggedDiagnostics = true;
+            GameObject clone;
+            try { clone = TryCloneGameNet(holder, ConfigManager.Config.MiniNetScale, 0, withCollision: false); }
+            finally { _loggedDiagnostics = logged; }
+            if (clone == null) return false;
+
+            foreach (BatchedPartDrawer drawer in clone.GetComponentsInChildren<BatchedPartDrawer>(includeInactive: true))
+            {
+                Mesh copy = BatchedMeshCopy.Extract(drawer.Mesh, drawer.FirstSubMesh, drawer.SliceCount, drawer.Offset,
+                    "MaxPractice_Preview_" + drawer.name, out string failure);
+                if (copy == null)
+                {
+                    Debug.Log($"[MaxPractice] Prop wheel: could not copy the mini net's '{drawer.name}' out of the rink's " +
+                              $"batch ({failure}), so its slice shows the built-in net.");
+                    UnityEngine.Object.DestroyImmediate(clone);
+                    return false;
+                }
+
+                // Same object, same place: the copy is already in the drawer's own space.
+                GameObject part = drawer.gameObject;
+                Material[] materials = SliceMaterials(drawer.Materials, drawer.SliceCount);
+                UnityEngine.Object.DestroyImmediate(drawer);
+
+                part.AddComponent<MeshFilter>().sharedMesh = copy;
+                part.AddComponent<OwnedMesh>().Mesh = copy;
+                part.AddComponent<MeshRenderer>().sharedMaterials = materials;
+            }
+
+            Debug.Log("[MaxPractice] Prop wheel: the Mini Net slice shows the rink's own net.");
+            return true;
+        }
+
+        /// <summary>One material per copied submesh, the way BatchedPartDrawer picks them.</summary>
+        private static Material[] SliceMaterials(Material[] source, int count)
+        {
+            var materials = new Material[Math.Max(1, count)];
+            for (int i = 0; i < materials.Length; i++)
+                materials[i] = source != null && source.Length > 0 ? source[Math.Min(i, source.Length - 1)] : null;
+            return materials;
         }
 
         /// <summary>
@@ -1320,7 +1538,7 @@ namespace MaxPractice
             }
         }
 
-        private static bool CopyCollider(Collider src, GameObject dst)
+        internal static bool CopyCollider(Collider src, GameObject dst)
         {
             CapsuleCollider capsuleCollider = src as CapsuleCollider;
             if (capsuleCollider != null)
@@ -1680,8 +1898,20 @@ namespace MaxPractice
             }
         }
     }
-    public class MiniNetVisual : MonoBehaviour
+    public class MiniNetVisual : MonoBehaviour, ITeamMember, IPosableVisual
     {
+        /// <summary>Base on the ice under the anchor, turned with it - see Snap.</summary>
+        Vector3 IPosableVisual.PosedOffset => new Vector3(0f, GroundClearance - AnchorClearance, 0f);
+
+        private Player _owner;
+        private MinimapMarker _marker;
+        private PlayerTeam _paintedTeam = PlayerTeam.None;
+
+        /// <summary>The owner's team - the minimap icon's colour, read through ITeamMember.</summary>
+        public PlayerTeam Team => _owner != null ? PracticeHelpers.GetPlayerTeam(_owner) : PlayerTeam.None;
+
+        internal void BindMarker(MinimapMarker marker) => _marker = marker;
+
         private const float ReassertInterval = 2f;
 
         private Puck _puck;
@@ -1743,6 +1973,16 @@ namespace MaxPractice
 
         private void Snap()
         {
+            // Carried and set down by hand (PropPose): rigidly on the anchor, however it was
+            // turned. The net's colliders and goal trigger ride this transform, so they go too.
+            if (PropPose.TryGetPose(_puck, _puckTransform, out Vector3 posedAt, out Quaternion posedRotation))
+            {
+                Vector3 posed = posedAt + posedRotation * new Vector3(0f, GroundClearance - AnchorClearance, 0f);
+                if ((base.transform.position - posed).sqrMagnitude > 1E-08f) base.transform.position = posed;
+                if (Quaternion.Angle(base.transform.rotation, posedRotation) > 0.05f) base.transform.rotation = posedRotation;
+                return;
+            }
+
             Vector3 position = _puckTransform.position;
 
             // Ice level from the anchor puck's own height - see the note in
@@ -1806,6 +2046,15 @@ namespace MaxPractice
             PropLabel.Attach(base.gameObject, owner);
 
             PlayerTeam team = PracticeHelpers.GetPlayerTeam(owner);
+
+            // The minimap reads the icon's colour only when it paints the icon - see
+            // ShooterVisual.ApplyOwner.
+            _owner = owner;
+            if (team != _paintedTeam)
+            {
+                _paintedTeam = team;
+                GamePropVisuals.Repaint(_marker);
+            }
 
             // Fallback net: the frame mesh and material are ours, so re-point it. This has
             // to happen on EVERY call, not just at build time - the first announcement
@@ -1895,6 +2144,9 @@ namespace MaxPractice
             }
             if (PropStyle.HasGraphics)
             {
+                // See ShooterVisual.Reassert.
+                AnchorElevationIndicators.Mute(_puck);
+
                 Renderer[] componentsInChildren = _puck.GetComponentsInChildren<Renderer>(includeInactive: true);
                 foreach (Renderer renderer in componentsInChildren)
                 {
@@ -1978,6 +2230,7 @@ namespace MaxPractice
             _disabled.Clear();
             _mine.Clear();
             _ignoredAgainst.Clear();
+            AnchorElevationIndicators.Release(_puck);
         }
     }
 }
