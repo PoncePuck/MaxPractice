@@ -158,33 +158,42 @@ public static class FakePlayerDetector
             || (clientId >= PASSER_CLIENT_ID_START && clientId < PASSER_CLIENT_ID_END);
     }
 
+    // PlayerManager.SpawnPlayer gives a replay copy ownership of 1337 + the
+    // recorded client ID, so a replayed fake player sits outside our ranges.
+    private const ulong REPLAY_CLIENT_ID_OFFSET = 1337;
+
+    /// <summary>
+    /// The client ID the player was spawned for: OwnerClientId for live players
+    /// (SpawnAsPlayerObject), with the replay offset removed for replay copies.
+    /// </summary>
+    private static ulong GetSpawnClientId(Player player)
+    {
+        ulong clientId = player.OwnerClientId;
+        try
+        {
+            if (player.IsReplay && clientId >= REPLAY_CLIENT_ID_OFFSET)
+                clientId -= REPLAY_CLIENT_ID_OFFSET;
+        }
+        catch { }
+        return clientId;
+    }
+
+    /// <summary>
+    /// True for MaxPractice AI goalies only (not traffic or passers).
+    /// Matched on client ID alone: this used to also match any username containing
+    /// "Dummy", so a real player named e.g. "Dummyblue" got AI-goalie treatment,
+    /// including FakePlayerStickCollisionPatch handing his stick another player's
+    /// live blade collider mesh.
+    /// </summary>
     public static bool IsFakePlayer(Player player)
     {
         if (player == null) return false;
-        
-        // Check by client ID first (fastest) - only AI goalie IDs
         try
         {
-            ulong clientId = player.OwnerClientId;
-            if (clientId == FAKE_RED_CLIENT_ID || clientId == FAKE_BLUE_CLIENT_ID)
-                return true;
+            ulong clientId = GetSpawnClientId(player);
+            return clientId == FAKE_RED_CLIENT_ID || clientId == FAKE_BLUE_CLIENT_ID;
         }
-        catch { }
-        
-        // Check by username containing "Dummy" (AI goalie names are DummyRed/DummyBlue)
-        // Traffic dummies have names like "Traffic1", "Traffic2" etc - we DON'T want those
-        try
-        {
-            if (player.Username != null)
-            {
-                string username = player.Username;
-                if (username != null && username.Contains("Dummy"))
-                    return true;
-            }
-        }
-        catch { }
-        
-        return false;
+        catch { return false; }
     }
     
     /// <summary>
@@ -234,19 +243,12 @@ public static class FakePlayerDetector
         {
             // Traffic dummies use client IDs starting at 3333333
             // Passers use client IDs starting at 4444444
-            ulong clientId = player.OwnerClientId;
+            // Client ID only: a username match would catch real players too.
+            ulong clientId = GetSpawnClientId(player);
             if (clientId >= TRAFFIC_CLIENT_ID_START && clientId < TRAFFIC_CLIENT_ID_END)
                 return true;
             if (clientId >= PASSER_CLIENT_ID_START && clientId < PASSER_CLIENT_ID_END)
                 return true;
-                
-            // Or check username
-            if (player.Username != null)
-            {
-                string username = player.Username;
-                if (username != null && (username.Contains("Traffic") || username.Contains("Passer")))
-                    return true;
-            }
         }
         catch { }
         return false;
@@ -1042,19 +1044,47 @@ public static class FakePlayerStickCollisionPatch
     }
     
     /// <summary>
-    /// Cache for the valid blade mesh so we don't search every time
+    /// MaxPractice's own copies of a blade collider mesh, one per role (an attacker
+    /// blade and a goalie paddle are different shapes).
     /// </summary>
-    public static Mesh _cachedBladeMesh = null;
-    
+    private static Mesh _cachedAttackerBladeMesh = null;
+    private static Mesh _cachedGoalieBladeMesh = null;
+
+    private static PlayerRole GetStickRole(Stick stick)
+    {
+        try { return stick.Player != null ? stick.Player.Role : PlayerRole.None; }
+        catch { return PlayerRole.None; }
+    }
+
     /// <summary>
-    /// Find a valid blade mesh from another player's stick
+    /// The cached blade mesh copy for this stick's role, or null if none was made yet.
+    /// </summary>
+    public static Mesh GetCachedBladeMesh(Stick stick)
+    {
+        PlayerRole role = GetStickRole(stick);
+        if (role == PlayerRole.Goalie) return _cachedGoalieBladeMesh;
+        if (role == PlayerRole.Attacker) return _cachedAttackerBladeMesh;
+        return null;
+    }
+
+    /// <summary>
+    /// Find a valid blade mesh for this stick from a real player's stick of the same role.
+    /// Returns a COPY owned by MaxPractice, never the other stick's mesh itself: a stick's
+    /// sharedMesh is usually the prefab's asset, shared by every stick of that role, and
+    /// CurvedStick destroys the blade mesh of any stick it curves. Handing out the live
+    /// asset meant that once one curved stick received it, every goalie paddle on the
+    /// server lost its collision until restart.
     /// </summary>
     private static Mesh FindValidBladeMesh(Stick excludeStick)
     {
-        // Return cached mesh if we already found one
-        if (_cachedBladeMesh != null)
-            return _cachedBladeMesh;
-        
+        PlayerRole role = GetStickRole(excludeStick);
+        if (role == PlayerRole.None)
+            return null;
+
+        Mesh cached = GetCachedBladeMesh(excludeStick);
+        if (cached != null)
+            return cached;
+
         try
         {
             // Search all sticks in the scene
@@ -1063,21 +1093,27 @@ public static class FakePlayerStickCollisionPatch
             {
                 if (otherStick == null || otherStick == excludeStick)
                     continue;
-                
+
                 // Skip fake player sticks - they might also have null mesh
                 if (otherStick.Player != null && FakePlayerDetector.IsAnyFakePlayer(otherStick.Player))
                     continue;
-                
+
+                if (GetStickRole(otherStick) != role)
+                    continue;
+
                 var otherStickMesh = otherStick.StickMesh;
                 if (otherStickMesh == null)
                     continue;
-                
+
                 var otherBladeCollider = otherStickMesh.BladeCollider as MeshCollider;
                 if (otherBladeCollider != null && otherBladeCollider.sharedMesh != null)
                 {
-                    _cachedBladeMesh = otherBladeCollider.sharedMesh;
-                    ConfigManager.Dbg($"[MaxPractice] Found valid blade mesh from {otherStick.Player?.Username}: {_cachedBladeMesh.name}");
-                    return _cachedBladeMesh;
+                    Mesh copy = UnityEngine.Object.Instantiate(otherBladeCollider.sharedMesh);
+                    copy.name = $"MaxPractice_{role}BladeCollider";
+                    if (role == PlayerRole.Goalie) _cachedGoalieBladeMesh = copy;
+                    else _cachedAttackerBladeMesh = copy;
+                    ConfigManager.Dbg($"[MaxPractice] Copied {role} blade mesh from {otherStick.Player?.Username}: {otherBladeCollider.sharedMesh.name}");
+                    return copy;
                 }
             }
         }
@@ -1085,7 +1121,7 @@ public static class FakePlayerStickCollisionPatch
         {
             ConfigManager.Dbg($"[MaxPractice] Error finding valid blade mesh: {e.Message}");
         }
-        
+
         return null;
     }
 }
@@ -1158,8 +1194,12 @@ public static class FakePlayerStickFixedUpdatePatch
                     var meshCol = bladeCollider as MeshCollider;
                     if (meshCol != null)
                     {
-                        if (meshCol.sharedMesh == null && FakePlayerStickCollisionPatch._cachedBladeMesh != null)
-                            meshCol.sharedMesh = FakePlayerStickCollisionPatch._cachedBladeMesh;
+                        if (meshCol.sharedMesh == null)
+                        {
+                            Mesh cached = FakePlayerStickCollisionPatch.GetCachedBladeMesh(stick);
+                            if (cached != null)
+                                meshCol.sharedMesh = cached;
+                        }
                         if (meshCol.sharedMesh != null)
                             meshCol.convex = true;
                     }
