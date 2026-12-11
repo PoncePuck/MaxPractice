@@ -18,9 +18,18 @@
 // The originals are only ever borrowed. Every widened source is recorded with its old
 // range and put back on teardown, because leaving the arena's audio permanently altered
 // for everyone still on the main rink would be its own bug.
+//
+// Only the arena's own sources count. Players, pucks, sticks and props carry their sound
+// with them - someone skating on a sheet is heard there from their own body - so copying
+// theirs only froze whatever they were doing when the sheet went up into a loop at one
+// spot: a skate, a puck in the air, a voice line. And a copy is never a snapshot.
+// SheetAudioMirror keeps it playing, stopping, fading and changing track with the source
+// it came from, so a cheer or a song that happened to be on when the sheet was built no
+// longer plays there for as long as the sheet stands.
 
 using System;
 using System.Collections.Generic;
+using Unity.Netcode;
 using UnityEngine;
 
 namespace MaxPractice
@@ -50,8 +59,9 @@ namespace MaxPractice
 
             int zones = CloneReverbZones(slot, parent);
 
-            int copied = 0, widened = 0, skipped = 0;
+            int copied = 0, widened = 0, skipped = 0, carried = 0;
             float distance = slot.Origin.magnitude;
+            Transform level = RinkCloneBuilder.FindLevelRoot();
 
             try
             {
@@ -66,6 +76,12 @@ namespace MaxPractice
 
                     // 2D sources are already everywhere; distance means nothing to them.
                     if (src.spatialBlend <= 0.01f) continue;
+
+                    if (!IsArenaSource(src, level))
+                    {
+                        carried++;
+                        continue;
+                    }
 
                     if (src.loop)
                     {
@@ -104,7 +120,8 @@ namespace MaxPractice
             }
 
             ConfigManager.Log($"Sheet {slot.Label}: audio — {zones} reverb zone(s) copied, " +
-                              $"{copied} ambience source(s) copied, {widened} arena source(s) widened to reach it" +
+                              $"{copied} ambience source(s) copied, {carried} on players, pucks or props left to them, " +
+                              $"{widened} arena source(s) widened to reach it" +
                               (skipped > 0
                                   ? $", {skipped} left alone (non-logarithmic rolloff — widening would change how they sound on the main rink)."
                                   : "."));
@@ -214,16 +231,31 @@ namespace MaxPractice
             if (src.rolloffMode == AudioRolloffMode.Custom)
                 dst.SetCustomCurve(AudioSourceCurveType.CustomRolloff, src.GetCustomCurve(AudioSourceCurveType.CustomRolloff));
 
-            // Match the original's playhead so the two beds are not audibly out of phase
-            // for anyone who can hear both.
-            if (src.isPlaying)
-            {
-                dst.Play();
-                try { dst.timeSamples = src.timeSamples; }
-                catch { }
-            }
+            // Not started here. It plays exactly while the original does, from the same
+            // playhead - see SheetAudioMirror.
+            go.AddComponent<SheetAudioMirror>().Bind(src, dst);
 
             return true;
+        }
+
+        /// <summary>
+        /// The arena's own sound: anything in the level, or scenery no network object
+        /// carries. Everything else a network object carries was spawned - a player body,
+        /// a puck, a stick, a prop - and spawned things move, taking their sound with them.
+        /// </summary>
+        private static bool IsArenaSource(AudioSource src, Transform level)
+        {
+            Transform t = src.transform;
+
+            if (t.GetComponentInParent<PlayerBody>(true) != null ||
+                t.GetComponentInParent<Puck>(true) != null ||
+                t.GetComponentInParent<Stick>(true) != null ||
+                t.GetComponentInParent<Prop>(true) != null)
+                return false;
+
+            // The level is a network object itself, so it is let in by name.
+            if (level != null && t.IsChildOf(level)) return true;
+            return t.GetComponentInParent<NetworkObject>(true) == null;
         }
 
         private static bool Widen(AudioSource src, float sheetDistance)
@@ -273,6 +305,76 @@ namespace MaxPractice
         {
             Transform root = t != null ? t.root : null;
             return root != null && root.name.StartsWith("MaxPractice_", StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// Keeps a sheet's copy of an arena sound doing what the arena's own source does:
+    /// playing while it plays and silent when it stops, at its volume and pitch, on its
+    /// clip, and in step with its playhead.
+    ///
+    /// The copy used to be started once, at build time, if the source happened to be
+    /// playing then, and never told anything again. A cheer or a music track that was on
+    /// when the sheet went up kept looping on the sheet until it came down, and a source
+    /// that was quiet at that moment stayed silent on the sheet for good.
+    /// </summary>
+    internal sealed class SheetAudioMirror : MonoBehaviour
+    {
+        /// <summary>Drift past this, in seconds, and the copy jumps back in step - a seek on the music, say.</summary>
+        private const float ResyncSeconds = 0.25f;
+
+        private AudioSource _source;
+        private AudioSource _copy;
+
+        internal void Bind(AudioSource source, AudioSource copy)
+        {
+            _source = source;
+            _copy = copy;
+        }
+
+        private void LateUpdate()
+        {
+            if (_copy == null) return;
+
+            if (_source == null)
+            {
+                // The arena's source is gone (the level changed): nothing to follow.
+                if (_copy.isPlaying) _copy.Stop();
+                return;
+            }
+
+            // Swapping the clip stops the copy; it starts again below on the new one.
+            if (_copy.clip != _source.clip) _copy.clip = _source.clip;
+            if (_copy.volume != _source.volume) _copy.volume = _source.volume;
+            if (_copy.pitch != _source.pitch) _copy.pitch = _source.pitch;
+            if (_copy.mute != _source.mute) _copy.mute = _source.mute;
+            if (_copy.loop != _source.loop) _copy.loop = _source.loop;
+
+            // isPlaying is false for a stopped or paused source, and for one that is
+            // switched off or sits on an inactive object.
+            if (!_source.isPlaying || _copy.clip == null)
+            {
+                if (_copy.isPlaying) _copy.Stop();
+                return;
+            }
+
+            if (!_copy.isPlaying)
+            {
+                _copy.Play();
+                Resync();
+                return;
+            }
+
+            float drift = Mathf.Abs(_copy.time - _source.time);
+            float length = _copy.clip.length;
+            if (length > 0f) drift = Mathf.Min(drift, length - drift);   // either side of the loop point
+            if (drift > ResyncSeconds) Resync();
+        }
+
+        private void Resync()
+        {
+            try { _copy.timeSamples = _source.timeSamples; }
+            catch { }
         }
     }
 }
