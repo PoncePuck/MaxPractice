@@ -50,6 +50,9 @@ namespace MaxPractice
 
         private static readonly List<WidenedSource> _widened = new List<WidenedSource>();
 
+        /// <summary>How many left-alone spawned sources the audio log line names before it stops.</summary>
+        private const int MaxNamedSources = 8;
+
         /// <summary>Copy the arena's ambience onto a sheet and widen the rest to reach it.</summary>
         internal static void Apply(RinkSheetSlot slot, Transform parent)
         {
@@ -60,6 +63,7 @@ namespace MaxPractice
             int zones = CloneReverbZones(slot, parent);
 
             int copied = 0, widened = 0, skipped = 0, carried = 0;
+            List<string> otherSpawned = null;
             float distance = slot.Origin.magnitude;
             Transform level = RinkCloneBuilder.FindLevelRoot();
 
@@ -77,9 +81,21 @@ namespace MaxPractice
                     // 2D sources are already everywhere; distance means nothing to them.
                     if (src.spatialBlend <= 0.01f) continue;
 
-                    if (!IsArenaSource(src, level))
+                    if (!IsArenaSource(src, level, out bool onMover))
                     {
-                        carried++;
+                        if (onMover)
+                        {
+                            carried++;
+                        }
+                        else
+                        {
+                            // Spawned, but not a player, puck, stick or prop. Left alone on
+                            // the same reasoning, and named in the log: if one of these is
+                            // really a piece of the arena, this is where it shows.
+                            otherSpawned = otherSpawned ?? new List<string>();
+                            if (otherSpawned.Count < MaxNamedSources) otherSpawned.Add(src.name);
+                            else if (otherSpawned.Count == MaxNamedSources) otherSpawned.Add("...");
+                        }
                         continue;
                     }
 
@@ -121,6 +137,9 @@ namespace MaxPractice
 
             ConfigManager.Log($"Sheet {slot.Label}: audio — {zones} reverb zone(s) copied, " +
                               $"{copied} ambience source(s) copied, {carried} on players, pucks or props left to them, " +
+                              (otherSpawned != null
+                                  ? $"other spawned source(s) left alone too ({string.Join(", ", otherSpawned)}), "
+                                  : "") +
                               $"{widened} arena source(s) widened to reach it" +
                               (skipped > 0
                                   ? $", {skipped} left alone (non-logarithmic rolloff — widening would change how they sound on the main rink)."
@@ -243,15 +262,19 @@ namespace MaxPractice
         /// carries. Everything else a network object carries was spawned - a player body,
         /// a puck, a stick, a prop - and spawned things move, taking their sound with them.
         /// </summary>
-        private static bool IsArenaSource(AudioSource src, Transform level)
+        /// <param name="onMover">
+        /// Set when the answer is no because the source rides a player, puck, stick or prop.
+        /// A no without it is some other spawned object - see the log line in Apply.
+        /// </param>
+        private static bool IsArenaSource(AudioSource src, Transform level, out bool onMover)
         {
             Transform t = src.transform;
 
-            if (t.GetComponentInParent<PlayerBody>(true) != null ||
-                t.GetComponentInParent<Puck>(true) != null ||
-                t.GetComponentInParent<Stick>(true) != null ||
-                t.GetComponentInParent<Prop>(true) != null)
-                return false;
+            onMover = t.GetComponentInParent<PlayerBody>(true) != null ||
+                      t.GetComponentInParent<Puck>(true) != null ||
+                      t.GetComponentInParent<Stick>(true) != null ||
+                      t.GetComponentInParent<Prop>(true) != null;
+            if (onMover) return false;
 
             // The level is a network object itself, so it is let in by name.
             if (level != null && t.IsChildOf(level)) return true;
@@ -323,8 +346,16 @@ namespace MaxPractice
         /// <summary>Drift past this, in seconds, and the copy jumps back in step - a seek on the music, say.</summary>
         private const float ResyncSeconds = 0.25f;
 
+        /// <summary>
+        /// The least time between two jumps. A clip that takes longer than a frame to land
+        /// after a seek (a streamed one, say) would otherwise be seeked again every frame
+        /// for as long as it stayed behind, and stutter instead of play.
+        /// </summary>
+        private const float ResyncCooldown = 1f;
+
         private AudioSource _source;
         private AudioSource _copy;
+        private float _nextResync;
 
         internal void Bind(AudioSource source, AudioSource copy)
         {
@@ -368,11 +399,12 @@ namespace MaxPractice
             float drift = Mathf.Abs(_copy.time - _source.time);
             float length = _copy.clip.length;
             if (length > 0f) drift = Mathf.Min(drift, length - drift);   // either side of the loop point
-            if (drift > ResyncSeconds) Resync();
+            if (drift > ResyncSeconds && Time.unscaledTime >= _nextResync) Resync();
         }
 
         private void Resync()
         {
+            _nextResync = Time.unscaledTime + ResyncCooldown;
             try { _copy.timeSamples = _source.timeSamples; }
             catch { }
         }
