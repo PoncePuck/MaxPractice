@@ -213,7 +213,12 @@ namespace MaxPractice
             }
         }
 
-        /// <summary>Every prop of one kind: right-click on that practice slice of the prop wheel.</summary>
+        /// <summary>
+        /// Every prop of one kind: right-click on that practice slice of the prop wheel. The
+        /// wheel's other pages right-click the same way: off goes the team's AI goalie, the
+        /// player's traffic, their saved recording, or their running drill. The rink and
+        /// teleport slices have nothing to take away.
+        /// </summary>
         internal static void RemoveKind(ulong steam, WheelSlice slice)
         {
             switch (slice)
@@ -222,6 +227,49 @@ namespace MaxPractice
                 case WheelSlice.Cones: RemoveConeKind(steam, false); break;
                 case WheelSlice.Minefield: RemoveConeKind(steam, true); break;
                 case WheelSlice.MiniNet: RemoveMiniNet(steam); break;
+
+                case WheelSlice.RedGoalie: RemoveGoalie(PlayerTeam.Red); break;
+                case WheelSlice.BlueGoalie: RemoveGoalie(PlayerTeam.Blue); break;
+                case WheelSlice.Traffic: SkaterAI.ClearOwnedTraffic(steam); break;
+                // Stops a recording in progress too: its loop ends once the entry is gone.
+                case WheelSlice.RecordTraffic: SkaterAI.ForgetRecordings(steam, steam); break;
+                case WheelSlice.SavePractice: StopDrill(MaxPracticePlugin.ActiveShooterSessions, steam); break;
+                case WheelSlice.TipPractice: StopDrill(MaxPracticePlugin.ActiveTipPracSessions, steam); break;
+            }
+        }
+
+        /// <summary>
+        /// The team's AI goalie, as /dummyred or /dummyblue takes it out of net. There is one
+        /// per team, shared by everyone, and either command toggles it for anyone, so this is
+        /// no more than a player could already type.
+        /// </summary>
+        private static void RemoveGoalie(PlayerTeam team)
+        {
+            if (!ConfigManager.Config.EnableDummy) return;
+            Player goalie = team == PlayerTeam.Red ? MaxPracticePlugin.RedTeamDummy : MaxPracticePlugin.BlueTeamDummy;
+            if (goalie != null) GoalieAIManager.DespawnAIGoalie(team);
+        }
+
+        /// <summary>
+        /// End a save or tip practice the way running its command a second time does: stop the
+        /// shots and take away the pucks it already fired.
+        /// </summary>
+        private static void StopDrill(Dictionary<ulong, UnityEngine.Coroutine> sessions, ulong steam)
+        {
+            if (!sessions.TryGetValue(steam, out UnityEngine.Coroutine routine)) return;
+
+            var gm = Game.GameManager;
+            if (gm != null && routine != null) gm.StopCoroutine(routine);
+            sessions.Remove(steam);
+
+            if (MaxPracticePlugin.SpawnedPucks.TryGetValue(steam, out List<Puck> fired))
+            {
+                foreach (Puck puck in fired)
+                {
+                    if (puck == null) continue;
+                    try { UnityEngine.Object.Destroy(puck.gameObject); } catch { }
+                }
+                MaxPracticePlugin.SpawnedPucks.Remove(steam);
             }
         }
 

@@ -135,6 +135,17 @@ namespace MaxPractice
             },
             new CmdGroup
             {
+                Title = "Teleports",
+                Subtitle = "Jump to a spot on the rink you're standing on.",
+                Items = new[]
+                {
+                    new CmdDef { Name = "Centre ice", Command = "/tp center", Detail = "Centre ice, facing the net you shoot at.", ServerEnabled = () => Cfg.EnableTeleport },
+                    new CmdDef { Name = "Red net", Command = "/tp red", Detail = "The red net: the crease if you're a goalie, the slot if you're a skater.", ServerEnabled = () => Cfg.EnableTeleport },
+                    new CmdDef { Name = "Blue net", Command = "/tp blue", Detail = "The blue net: the crease if you're a goalie, the slot if you're a skater.", ServerEnabled = () => Cfg.EnableTeleport },
+                }
+            },
+            new CmdGroup
+            {
                 Title = "Traffic",
                 Subtitle = "Record a skating line, then replay it as an AI skater to work around.",
                 Items = new[]
@@ -1052,6 +1063,7 @@ namespace MaxPractice
             AddRow(commands, MakeStateRow("Infinite stamina", cfg.EnableInfiniteStamina), "Infinite stamina");
             AddRow(commands, MakeStateRow("Stick taps", cfg.EnableTapCommands), "Stick taps");
             AddRow(commands, MakeStateRow("Practice sheets", cfg.EnableRinkSheets), "Practice sheets");
+            AddRow(commands, MakeStateRow("Teleports", cfg.EnableTeleport), "Teleports");
 
             var limits = SearchableSection(_serverBody, "Limits");
             AddRow(limits, MakeValueRow("Cone sets per player", cfg.ConesPerPlayer.ToString()), "Cone sets per player");

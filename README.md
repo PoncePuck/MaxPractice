@@ -168,6 +168,50 @@ MaxPractice no longer registers with `PonceMods.Shared.ModMenuHub`. On first run
 after updating it unregisters itself once, so it doesn't leave a dead **MAX
 PRACTICE** button in other Ponce mods' hubs.
 
+### The prop wheel
+
+Hold **Use** to open the game's prop wheel. During warmup on a MaxPractice server
+it has three pages:
+
+| Page | Slices |
+|---|---|
+| **Props** | The game's cone and puck shooter, then Passer, Frozen Cones, Minefield and Mini Net. The middle reads **Remove All**: right-click it to clear every prop you have out. |
+| **Goalies & Traffic** | Red Goalie, Blue Goalie, Traffic, Record Traffic, Save Practice (goalies only) and Tip Practice. |
+| **Rinks & Teleports** | Main Rink, each practice rink, New Rink, then Centre Ice, Red Net and Blue Net. |
+
+Change page with the arrows beside the wheel, the **Left/Right arrow keys**, or the
+**mouse wheel**. Paging wraps round, and the wheel reopens on the last page you used.
+The page name and a dot for each page sit under the wheel.
+
+Left-click a slice, or let go of Use over it, to run its command, exactly as if you
+had typed it. Right-click takes that thing away again: the props of that kind, the
+team's AI goalie, your traffic, your saved recording (Discard), or your running drill
+(Stop). Right-click is silent and has no cooldown, like the game's own; the typed
+`/clear*` commands keep theirs. Each slice's label shows its state: `1/3` for props
+and traffic, `ON`/`OFF` for goalies and drills, `REC`/`SAVED` for a recording, and who
+is on each rink.
+
+The two extra pages only appear when the server offers them: during warmup, on a
+server running this version, with at least one of their features enabled. A newer
+client on an older server sees the Props page only, and an older client on a newer
+server sees the props as before.
+
+How it works: the wheel normally draws `PropCatalog`'s list of player-spawnable props.
+Prefixes on `UIPropWheel.Render` and `GetHoveredProp` hand it the current page instead,
+so the game's own list is never modified, and nothing else that reads it (the server's
+prop spawner included) ever sees a practice slice. See `src/PropWheel.cs`,
+`src/PropWheelPager.cs` and `src/PropWheelIcons.cs`.
+
+### Teleports
+
+| Command | Description |
+|---|---|
+| `/tp center` | Centre ice on the rink you're on, facing the net you shoot at. |
+| `/tp red` / `/tp blue` | That team's net. A goalie lands in the crease facing out; a skater lands in the slot facing the net. |
+
+Nets are measured where they actually stand, so a resized or moved arena still puts
+you on the markings. `EnableTeleport: false` turns the command and its wheel slices off.
+
 ### Stick-tap triggers
 
 Tap your stick on the ice 3 times to trigger an action — useful when you can't reach the keyboard.
@@ -380,6 +424,7 @@ A config file is auto-generated at `<puck-install>/config/maxpractice.json` on f
   "DisableVoting": false,              // block /vs and /vw (and /vg)
   "ConeVisuals": true,                 // /cones spawns cone meshes, not pucks
   "EnableMiniNet": true,               // allow /mininet
+  "EnableTeleport": true,              // allow /tp center|red|blue
   "MiniNetsPerPlayer": 1,              // 0 disables
   "MiniNetScale": 0.55,                // fraction of the game net's size
 

@@ -186,6 +186,12 @@ namespace MaxPractice
         // /mininet - a small shooting-practice net that eats the pucks it catches.
         public bool EnableMiniNet = true;
 
+        // /tp center|red|blue - jump to centre ice or to a net on the rink you're on. Also the
+        // teleport slices on the prop wheel's Rinks page. Added without a ConfigVersion bump:
+        // a bump replaces everyone's config with the defaults, and a missing key already
+        // reads as this default.
+        public bool EnableTeleport = true;
+
         // Draw a string from a yoyo player's stick blade to the puck they're tracking, so
         // the yank has something visible attached to it. Purely cosmetic - it changes no
         // physics and no yoyo behaviour - but it is announced by the server, so this
