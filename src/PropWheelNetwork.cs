@@ -14,6 +14,13 @@
 //
 // Older clients have no handler for this message, and Netcode drops a named message nobody
 // registered for without a word, so it needs no version gate.
+//
+// The message has grown since version 1 without a new version number. It still opens with
+// the four prop slices, in the same layout, and a client reads as many slices as the message
+// says and keeps only the ones it knows. So a client built before the wheel had pages takes
+// the props and skips the rest, and a newer client talking to an older server gets only
+// the props. Every page past the first has nothing on it, so the pager stays hidden. Bit 1 of
+// a slice's flags is new too, and an older client reads only bit 0.
 
 using System;
 using System.Collections.Generic;
@@ -23,13 +30,36 @@ using UnityEngine;
 
 namespace MaxPractice
 {
-    /// <summary>The practice slices, in wheel order. The order is also the wire order.</summary>
+    /// <summary>
+    /// The practice slices, page by page and in wheel order. The order is also the wire order,
+    /// so new slices only ever go on the end.
+    /// </summary>
     internal enum WheelSlice
     {
+        // Props. The only four slices before the wheel had pages: keep them first.
         Passer,
         Cones,
         Minefield,
-        MiniNet
+        MiniNet,
+
+        // Goalies and traffic.
+        RedGoalie,
+        BlueGoalie,
+        Traffic,
+        RecordTraffic,
+        SavePractice,
+        TipPractice,
+
+        // Rinks and teleports. Rink1 is the arena's own rink.
+        Rink1,
+        Rink2,
+        Rink3,
+        Rink4,
+        Rink5,
+        NewRink,
+        TeleportCenter,
+        TeleportRedNet,
+        TeleportBlueNet
     }
 
     /// <summary>One slice as the server sees it for one player.</summary>
@@ -38,16 +68,23 @@ namespace MaxPractice
         /// <summary>The server has the feature on. A disabled feature gets no slice at all.</summary>
         public bool Enabled;
 
-        /// <summary>What the slice's "count/limit" label shows: props out, or uses spent.</summary>
+        /// <summary>
+        /// The slice's thing is on for this player: their goalie is in net, their drill is
+        /// running, they are recording, they are standing on this rink.
+        /// </summary>
+        public bool Active;
+
+        /// <summary>What the slice's "count/limit" label shows: props out, uses spent, players on a rink.</summary>
         public int Count;
         public int Limit;
 
         public bool Equals(WheelSliceState other) =>
-            Enabled == other.Enabled && Count == other.Count && Limit == other.Limit;
+            Enabled == other.Enabled && Active == other.Active && Count == other.Count && Limit == other.Limit;
 
         public override bool Equals(object obj) => obj is WheelSliceState other && Equals(other);
 
-        public override int GetHashCode() => (Enabled ? 1 : 0) ^ (Count * 397) ^ (Limit * 7919);
+        public override int GetHashCode() =>
+            (Enabled ? 1 : 0) ^ (Active ? 2 : 0) ^ (Count * 397) ^ (Limit * 7919);
     }
 
     internal static class PropWheelNetwork
@@ -55,7 +92,16 @@ namespace MaxPractice
         private const string MessageName = "MaxPractice.PropWheel";
         private const byte WireVersion = 1;
 
-        internal const int SliceCount = 4;
+        internal const int SliceCount = 19;
+
+        /// <summary>The prop slices: the ones the wheel's "Remove All" counts and clears.</summary>
+        internal const int PropSliceCount = 4;
+
+        /// <summary>The rinks the wheel can offer, the arena's own included.</summary>
+        internal const int WheelRinkCount = 5;
+
+        private const byte FlagEnabled = 1;
+        private const byte FlagActive = 2;
 
         /// <summary>How often the server looks for a change worth sending.</summary>
         private const float CheckInterval = 0.25f;
@@ -209,6 +255,131 @@ namespace MaxPractice
                 Count = HasLiveProp(MaxPracticePlugin.PlayerMiniNet, steam) ? 1 : 0,
                 Limit = 1
             };
+
+            ComputeGoaliesAndTraffic(player, steam, into);
+            ComputeRinks(player, into);
+        }
+
+        /// <summary>
+        /// Goalies and traffic. Each goalie is on or off for everyone, since there is one per
+        /// team. The rest belongs to this player: their traffic, their recording, their drills.
+        /// </summary>
+        private static void ComputeGoaliesAndTraffic(Player player, ulong steam, WheelSliceState[] into)
+        {
+            var cfg = ConfigManager.Config;
+
+            bool red = MaxPracticePlugin.RedTeamDummy != null;
+            bool blue = MaxPracticePlugin.BlueTeamDummy != null;
+            into[(int)WheelSlice.RedGoalie] = new WheelSliceState { Enabled = cfg.EnableDummy, Active = red, Count = red ? 1 : 0, Limit = 1 };
+            into[(int)WheelSlice.BlueGoalie] = new WheelSliceState { Enabled = cfg.EnableDummy, Active = blue, Count = blue ? 1 : 0, Limit = 1 };
+
+            int traffic = 0;
+            if (MaxPracticePlugin.PlayerOwnedTraffic.TryGetValue(steam, out List<Player> owned))
+            {
+                foreach (Player dummy in owned)
+                    if (dummy != null) traffic++;
+            }
+            into[(int)WheelSlice.Traffic] = new WheelSliceState
+            {
+                Enabled = cfg.EnableTraffic && cfg.TrafficPerPlayer > 0,
+                Count = traffic,
+                Limit = cfg.TrafficPerPlayer
+            };
+
+            // Count: a finished recording is saved, so /traffic will play it back.
+            bool recording = SkaterAI.ActiveRecordings.ContainsKey(steam);
+            bool saved = SkaterAI.CompletedRecordings.TryGetValue(steam, out SkaterRecording clip) &&
+                         clip != null && clip.Frames.Count > 0;
+            into[(int)WheelSlice.RecordTraffic] = new WheelSliceState
+            {
+                Enabled = cfg.EnableTraffic,
+                Active = recording,
+                Count = saved ? 1 : 0,
+                Limit = 1
+            };
+
+            // Save practice only runs for a goalie, so only a goalie is offered it.
+            bool shooting = MaxPracticePlugin.ActiveShooterSessions.ContainsKey(steam);
+            into[(int)WheelSlice.SavePractice] = new WheelSliceState
+            {
+                Enabled = cfg.EnableSavePrac && PracticeHelpers.GetPlayerRole(player) == PlayerRole.Goalie,
+                Active = shooting,
+                Count = shooting ? 1 : 0,
+                Limit = 1
+            };
+
+            bool tipping = MaxPracticePlugin.ActiveTipPracSessions.ContainsKey(steam);
+            into[(int)WheelSlice.TipPractice] = new WheelSliceState
+            {
+                Enabled = cfg.EnableTipPrac,
+                Active = tipping,
+                Count = tipping ? 1 : 0,
+                Limit = 1
+            };
+        }
+
+        /// <summary>
+        /// Rinks and teleports. A rink slice counts the players standing on that rink and is
+        /// Active for the one this player is on.
+        /// </summary>
+        private static void ComputeRinks(Player player, WheelSliceState[] into)
+        {
+            var cfg = ConfigManager.Config;
+
+            bool sheets = RinkSheets.Enabled;
+            int rinks = sheets ? Mathf.Min(RinkSheets.Slots.Count, WheelRinkCount) : 0;
+            int mine = -1;
+            if (sheets)
+            {
+                CountRinkPlayers();
+                PlayerBody body = player.PlayerBody;
+                if (body != null) mine = RinkSheets.SheetIndexAt(body.transform.position);
+            }
+
+            for (int i = 0; i < WheelRinkCount; i++)
+            {
+                into[(int)WheelSlice.Rink1 + i] = new WheelSliceState
+                {
+                    Enabled = i < rinks,
+                    Active = i == mine,
+                    Count = i < rinks ? _rinkPlayers[i] : 0,
+                    Limit = 0
+                };
+            }
+
+            into[(int)WheelSlice.NewRink] = new WheelSliceState { Enabled = sheets };
+            into[(int)WheelSlice.TeleportCenter] = new WheelSliceState { Enabled = cfg.EnableTeleport };
+            into[(int)WheelSlice.TeleportRedNet] = new WheelSliceState { Enabled = cfg.EnableTeleport };
+            into[(int)WheelSlice.TeleportBlueNet] = new WheelSliceState { Enabled = cfg.EnableTeleport };
+        }
+
+        // Players on each rink, counted once for every client the server tells.
+        private static readonly int[] _rinkPlayers = new int[WheelRinkCount];
+        private static float _rinkPlayersAt = float.NegativeInfinity;
+
+        private static void CountRinkPlayers()
+        {
+            if (Time.unscaledTime - _rinkPlayersAt < CheckInterval) return;
+            _rinkPlayersAt = Time.unscaledTime;
+            Array.Clear(_rinkPlayers, 0, _rinkPlayers.Length);
+
+            var nm = NetworkManager.Singleton;
+            var ids = nm != null ? nm.ConnectedClientsIds : null;
+            if (ids == null) return;
+
+            for (int i = 0; i < ids.Count; i++)
+            {
+                // The AI skates on rinks too, but nobody chooses a rink to be with a dummy.
+                if (FakePlayerDetector.IsAnyFakeClientId(ids[i])) continue;
+                Player player = Game.Players?.GetPlayerByClientId(ids[i]);
+                if (player == null || MaxPracticePlugin.FakePlayers.Contains(player)) continue;
+
+                PlayerBody body = player.PlayerBody;
+                if (body == null) continue;
+
+                int sheet = RinkSheets.SheetIndexAt(body.transform.position);
+                if (sheet >= 0 && sheet < WheelRinkCount) _rinkPlayers[sheet]++;
+            }
         }
 
         private static bool HasLiveProp(Dictionary<ulong, Puck> map, ulong steam) =>
@@ -289,7 +460,10 @@ namespace MaxPractice
                     writer.WriteValueSafe((byte)SliceCount);
                     for (int i = 0; i < SliceCount; i++)
                     {
-                        writer.WriteValueSafe((byte)(state[i].Enabled ? 1 : 0));
+                        byte flags = 0;
+                        if (state[i].Enabled) flags |= FlagEnabled;
+                        if (state[i].Active) flags |= FlagActive;
+                        writer.WriteValueSafe(flags);
                         writer.WriteValueSafe(state[i].Count);
                         writer.WriteValueSafe(state[i].Limit);
                     }
@@ -328,7 +502,13 @@ namespace MaxPractice
                     reader.ReadValueSafe(out int limit);
                     if (i >= SliceCount) continue;                         // slices this build does not know
 
-                    _received[i] = new WheelSliceState { Enabled = (flags & 1) != 0, Count = sliceCount, Limit = limit };
+                    _received[i] = new WheelSliceState
+                    {
+                        Enabled = (flags & FlagEnabled) != 0,
+                        Active = (flags & FlagActive) != 0,
+                        Count = sliceCount,
+                        Limit = limit
+                    };
                 }
                 // Slices the server did not mention are off.
                 for (int i = count; i < SliceCount; i++) _received[i] = default;

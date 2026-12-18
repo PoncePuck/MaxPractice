@@ -89,6 +89,7 @@ public static class PracticeCommandPatch
                          cmd == "/tipprac" || cmd == "/stoptipprac" ||
                          cmd == "/pop" ||
                          cmd == "/rink" || cmd == "/rinks" || cmd == "/mainrink" || cmd == "/rinkdiag" ||
+                         cmd == "/tp" || cmd == "/teleport" ||
                          cmd == "/practice" ||
                          isNumberedClearCmd;
 
@@ -223,6 +224,8 @@ public static class PracticeCommandPatch
                     SendPrivate(ui, clientId, WHITE + "/rink [n|new]" + EC + GREY + " - Move to a separate practice rink" + EC);
                     SendPrivate(ui, clientId, WHITE + "/rinks" + EC + GREY + " - List the practice rinks and who's on them" + EC);
                 }
+                if (cfg.EnableTeleport)
+                    SendPrivate(ui, clientId, WHITE + "/tp center|red|blue" + EC + GREY + " - Jump to centre ice or a net on your rink" + EC);
                 return false;
             }
 
@@ -302,6 +305,22 @@ public static class PracticeCommandPatch
                     SendPrivate(ui, clientId, RED + (rinkMessage ?? "Could not switch rink.") + EC);
                 return false;
             }
+            // /tp center|red|blue - centre ice or a net, on the rink you're standing on
+            if (cmd == "/tp" || cmd == "/teleport")
+            {
+                if (!cfg.EnableTeleport)
+                {
+                    return false;
+                }
+
+                string spot = parts.Length > 1 ? parts[1] : string.Empty;
+                if (PracticeTeleports.TryTeleport(player, spot, out string tpMessage))
+                    SendPrivate(ui, clientId, GREEN + tpMessage + EC);
+                else
+                    SendPrivate(ui, clientId, (string.IsNullOrEmpty(spot) ? WHITE : RED) + tpMessage + EC);
+                return false;
+            }
+
             // /infinitestamina
             if (cmd == "/infinitestamina" || cmd == "/is")
             {
@@ -897,33 +916,8 @@ public static class PracticeCommandPatch
                     return false;
                 }
 
-                int cleared = 0;
                 StampClearCooldown(senderSteam);
-                if (MaxPracticePlugin.PlayerOwnedTraffic.TryGetValue(senderSteam, out var ownedTraffic))
-                {
-                    foreach (var trafficPlayer in ownedTraffic.ToArray())
-                    {
-                        if (trafficPlayer == null) continue;
-
-                        MaxPracticePlugin.FakePlayers.Remove(trafficPlayer);
-                        MaxPracticePlugin.TrafficDummies.Remove(trafficPlayer);
-                        SkaterAI.AISkaters.Remove(trafficPlayer);
-                        SkaterAI.RedAISkaters.Remove(trafficPlayer);
-                        SkaterAI.BlueAISkaters.Remove(trafficPlayer);
-
-                        foreach (var kvp in SkaterAI.TrafficByNumber.Where(kvp => kvp.Value == trafficPlayer).ToArray())
-                            SkaterAI.TrafficByNumber.Remove(kvp.Key);
-
-                        if (trafficPlayer.NetworkObject != null && trafficPlayer.NetworkObject.IsSpawned)
-                        {
-                            trafficPlayer.NetworkObject.Despawn(true);
-                            cleared++;
-                        }
-                    }
-
-                    ownedTraffic.Clear();
-                    MaxPracticePlugin.PlayerOwnedTraffic.Remove(senderSteam);
-                }
+                int cleared = SkaterAI.ClearOwnedTraffic(senderSteam);
 
                 SendPrivate(ui, clientId, WHITE + $"Cleared {cleared} traffic skater(s)." + EC);
                 return false;

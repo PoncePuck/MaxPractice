@@ -1033,26 +1033,32 @@ namespace MaxPractice
         /// will not copy, the whole preview falls back to the built-in net rather than show a net
         /// with no frame.
         /// </summary>
-        internal static void AddPreviewNet(Transform parent)
+        internal static void AddPreviewNet(Transform parent) => AddPreviewNet(parent, ConfigManager.Config.MiniNetScale);
+
+        /// <summary>
+        /// The same, at <paramref name="scale"/> of the rink's goal (1 = full size, for the
+        /// goalie slices). Its mouth is on the holder's origin, facing +Z, standing on y = 0.
+        /// </summary>
+        internal static void AddPreviewNet(Transform parent, float scale)
         {
             var holder = new GameObject("Net");
             holder.transform.SetParent(parent, false);
             holder.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
 
-            if (TryAddPreviewGameNet(holder)) return;
+            if (TryAddPreviewGameNet(holder, scale)) return;
 
             BuildFallbackMeshes();
             PropStyle.AddPart(holder, "Frame", _frame, FrameMaterialFor(null), 0);
             PropStyle.AddPart(holder, "Netting", _netting, PropStyle.Get("MP_NetMesh", MeshColor, 0.1f), 0);
         }
 
-        private static bool TryAddPreviewGameNet(GameObject holder)
+        private static bool TryAddPreviewGameNet(GameObject holder, float scale)
         {
             // The once-a-session "mini net build" dump is for the first real net, not this one.
             bool logged = _loggedDiagnostics;
             _loggedDiagnostics = true;
             GameObject clone;
-            try { clone = TryCloneGameNet(holder, ConfigManager.Config.MiniNetScale, 0, withCollision: false); }
+            try { clone = TryCloneGameNet(holder, scale, 0, withCollision: false); }
             finally { _loggedDiagnostics = logged; }
             if (clone == null) return false;
 
@@ -1078,7 +1084,7 @@ namespace MaxPractice
                 part.AddComponent<MeshRenderer>().sharedMaterials = materials;
             }
 
-            Debug.Log("[MaxPractice] Prop wheel: the Mini Net slice shows the rink's own net.");
+            Debug.Log($"[MaxPractice] Prop wheel: a slice shows the rink's own net (scale {scale:0.##}).");
             return true;
         }
 
@@ -1324,7 +1330,7 @@ namespace MaxPractice
             return root != null ? "batch root '" + root.name + "'" : "world";
         }
 
-        private static Transform GetBatchRoot(Renderer renderer)
+        internal static Transform GetBatchRoot(Renderer renderer)
         {
             if (!_batchRootProbed)
             {
@@ -1351,7 +1357,7 @@ namespace MaxPractice
             }
         }
 
-        private static int ResolveSliceCount(Mesh mesh, int start, int materialCount)
+        internal static int ResolveSliceCount(Mesh mesh, int start, int materialCount)
         {
             int num = Mathf.Max(1, materialCount);
             if (start + num > mesh.subMeshCount)

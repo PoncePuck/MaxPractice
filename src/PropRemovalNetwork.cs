@@ -4,10 +4,12 @@
 //
 //   * One prop, by its anchor puck's network id: a finished "hold Use to remove" on it
 //     (PracticePropRemoval).
-//   * One kind: right-click on a practice slice of the prop wheel.
+//   * One kind: right-click on a practice slice of the prop wheel, on any of its pages (an AI
+//     goalie, the player's traffic, recording or drill count as kinds too).
 //   * Everything: right-click on the middle of the prop wheel.
 //
-// The server only ever touches the sender's own props, and only in warmup. Anything else is
+// The server only ever touches the sender's own props, and only in warmup. The one shared
+// thing is a team's AI goalie, which /dummyred and /dummyblue already let anyone toggle. Anything else is
 // dropped without a word, the way the game drops a prop request it will not honour.
 //
 // A host is its own server and skips the message. A client only sends while the server is

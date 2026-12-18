@@ -1,42 +1,57 @@
-// PropWheel.cs - MaxPractice's practice props as slices on the game's prop wheel.
+// PropWheel.cs - MaxPractice's practice features as slices on the game's prop wheel.
 //
 // The game's prop wheel (UIPropWheel - hold Use) offers the props in PropCatalog's
-// player-spawnable list: its cone and its puck shooter. This adds four more after them -
-// the passer, a line of frozen cones, a minefield and a mini net. The game's two stay
-// exactly as they were.
+// player-spawnable list: its cone and its puck shooter. This turns it into a wheel of pages,
+// stepped through with the arrows beside it, the arrow keys or the mouse wheel
+// (PropWheelPager):
+//
+//   1. Props - the game's two, then the passer, a line of frozen cones, a minefield and a
+//      mini net. The game's two stay exactly as they were.
+//   2. Goalies & Traffic - an AI goalie for each net, traffic, recording traffic, save
+//      practice and tip practice.
+//   3. Rinks & Teleports - the arena's rink and the practice sheets, an empty sheet, and
+//      jumps to centre ice or to either net.
 //
 // How:
 //
 //   * Each practice slice is a stand-in Prop: a hidden object carrying a Prop component
-//     (what the wheel keys its slots on, names and counts) and a model (what the slot's
-//     preview draws). It is never spawned and has no NetworkObject, and its PropType is a
-//     value the game does not use.
+//     (what the wheel keys its slots on, names and counts) and a model built from the game's
+//     own meshes (what the slot's preview draws): its props on the first page, its players,
+//     sticks, pucks, nets and rink on the others (PropWheelModels). A slice whose model
+//     cannot be built draws a flat icon in place of the preview (PropWheelIcons). A stand-in
+//     is never spawned and has no NetworkObject, and its PropType is a value the game does
+//     not use. Every slot's picture is kept to a circle inside its wedge (PropWheelFit).
 //
-//   * The stand-ins go on the end of PropCatalog's player-spawnable list - the list the
-//     wheel draws - on this client only, and only while the server offers them (see
-//     PropWheelNetwork: warmup, MaxPractice on the server, the feature switched on).
-//     PropCatalog.GetPrefab reads a different list, so the server's prop spawner can never
-//     be handed a stand-in, even on a host.
+//   * The wheel draws whichever page is showing, not PropCatalog's list. Prefixes on the
+//     wheel's Render and GetHoveredProp hand it the page: Render reconciles its slots against
+//     the page, and GetHoveredProp reads the pick off the same list. The game's own list is
+//     never touched, so nothing else that reads it - the server's prop spawner included,
+//     even on a host - ever meets a stand-in. Pages past the first show only while the
+//     server offers them (see PropWheelNetwork: warmup, MaxPractice on the server, the
+//     feature switched on); with nothing offered the wheel is the game's own.
 //
 //   * Picking a slice raises OwnPropSpawnRequested with its type, which the local Player
 //     would forward to the server as a game prop request. A prefix catches our types there
 //     and sends the practice command instead, through the same chat request the F3 menu's
-//     buttons use. At its limit the command takes the oldest set away to make room, as the
-//     game does for its own props.
+//     buttons use. At its limit a prop command takes the oldest set away to make room, as
+//     the game does for its own props.
 //
 //   * Right-click on a slice, the wheel's "clear this kind", raises OwnPropKindDespawnRequested.
-//     For our types that becomes a removal request for that kind (PropRemovalNetwork). Like
-//     the game's, it is silent and has no cooldown, which the typed clear commands still have.
+//     For our types that becomes a removal request for that kind (PropRemovalNetwork): the
+//     props of that kind, the team's AI goalie, the player's traffic, their saved recording
+//     or their running drill. Like the game's, it is silent and has no cooldown, which the
+//     typed clear commands still have. Rinks and teleports have nothing to remove.
 //
-//   * The middle of the wheel, which picks nothing in the game, reads "Remove All". It lights
-//     up like a slice under the pointer, shows a slice's right-click prompt, and right-click
-//     there clears every prop the player has out, the game's and the practice ones. See
-//     "The middle" below.
+//   * The middle of the Props page, which picks nothing in the game, reads "Remove All". It
+//     lights up like a slice under the pointer, shows a slice's right-click prompt, and
+//     right-click there clears every prop the player has out, the game's and the practice
+//     ones. See "The middle" below.
 //
-// The wheel keeps its slots in the order they were created and never reorders them,
-// while a pick indexes the list itself. So the stand-ins only ever come out and go back as
-// one block at the end, with the wheel re-rendered in between - adding or removing one in
-// place could leave a slice picking its neighbour.
+// The wheel keeps its slots in the order they were created and never reorders them (its
+// KeyedElementList removes the slots that went and appends the new ones), while a pick
+// indexes the list itself. So whenever a page is not the last one drawn plus slices on the
+// end, every slot is cleared first and the page is drawn from scratch - otherwise a slice
+// could pick its neighbour.
 
 using System;
 using System.Collections.Generic;
@@ -45,6 +60,7 @@ using HarmonyLib;
 using UnityEngine;
 using UnityEngine.UIElements;
 using ControlText = global::UI.ControlText;
+using ModelPreview = global::UI.ModelPreview;
 using RadialMenu = global::UI.RadialMenu;
 
 namespace MaxPractice
@@ -58,50 +74,193 @@ namespace MaxPractice
         /// <summary>Stand-in PropTypes start here - far past anything the game defines.</summary>
         private const int FirstType = 1000;
 
+        // ------------------------------------------------------------------
+        // Pages and slices
+        // ------------------------------------------------------------------
+
+        internal const int PageCount = 3;
+        private const int PropsPage = 0;
+        private const int GoaliesPage = 1;
+        private const int RinksPage = 2;
+
+        private static readonly string[] PageTitles = { "Props", "Goalies & Traffic", "Rinks & Teleports" };
+
+        /// <summary>What a slice's count label says.</summary>
+        private enum CountLabel
+        {
+            CountOfLimit,   // "1/3"
+            OnOff,          // ON / OFF
+            Recording,      // REC / SAVED / nothing
+            Players,        // YOU / 2 PLAYERS / EMPTY
+            None
+        }
+
         private sealed class Entry
         {
             public WheelSlice Slice;
+            public int Page;
             public string Name;
-            public string SpawnCommand;
+
+            /// <summary>The name while the slice is Active, when it reads differently then.</summary>
+            public string ActiveName;
+
+            /// <summary>Left-click.</summary>
+            public string Command;
+
+            /// <summary>Left-click while Active, when that is a different command.</summary>
+            public string ActiveCommand;
+
+            /// <summary>Right-click asks the server to take this kind away.</summary>
+            public bool Removable;
+
+            /// <summary>The word on the slot's right-click prompt, in place of the game's "Remove".</summary>
+            public string RemoveVerb;
+
+            public CountLabel Label;
+
+            /// <summary>
+            /// The flat icon drawn when the slice's model could not be built. None on the Props
+            /// page, whose models never fail that way.
+            /// </summary>
+            public WheelIcon Icon;
+
+            /// <summary>A badge drawn in a corner over the model, for what the model cannot say.</summary>
+            public WheelIcon Badge;
+
+            /// <summary>The camera angle the slot's preview looks from. NaN: the preview's own.</summary>
+            public float Yaw = float.NaN;
+            public float Pitch = float.NaN;
+
             public Prop StandIn;
+
+            /// <summary>The stand-in carries a model for the preview; false: the slot draws Icon.</summary>
+            public bool HasModel;
 
             public PropType Type => (PropType)(FirstType + (int)Slice);
         }
 
-        // Wheel order, after the game's own slices.
+        // Wheel order within each page. Props come after the game's own slices.
         private static readonly Entry[] Entries =
         {
             // "here" places (or moves) the machine at your blade without firing - a pick
             // from the wheel puts a prop down, the way the game's own slices do.
-            new Entry { Slice = WheelSlice.Passer, Name = "Passer", SpawnCommand = "/pass here" },
-            new Entry { Slice = WheelSlice.Cones, Name = "Frozen Cones", SpawnCommand = "/cones" },
-            new Entry { Slice = WheelSlice.Minefield, Name = "Minefield", SpawnCommand = "/minefield" },
-            new Entry { Slice = WheelSlice.MiniNet, Name = "Mini Net", SpawnCommand = "/mininet" },
+            PropEntry(WheelSlice.Passer, "Passer", "/pass here"),
+            PropEntry(WheelSlice.Cones, "Frozen Cones", "/cones"),
+            PropEntry(WheelSlice.Minefield, "Minefield", "/minefield"),
+            PropEntry(WheelSlice.MiniNet, "Mini Net", "/mininet"),
+
+            // The goalie commands toggle, so a pick on a goalie in net takes it out.
+            new Entry { Slice = WheelSlice.RedGoalie, Page = GoaliesPage, Name = "Red Goalie", Command = "/dummyred",
+                        Removable = true, Label = CountLabel.OnOff, Icon = WheelIcon.RedGoalie },
+            new Entry { Slice = WheelSlice.BlueGoalie, Page = GoaliesPage, Name = "Blue Goalie", Command = "/dummyblue",
+                        Removable = true, Label = CountLabel.OnOff, Icon = WheelIcon.BlueGoalie },
+            new Entry { Slice = WheelSlice.Traffic, Page = GoaliesPage, Name = "Traffic", Command = "/traffic",
+                        Removable = true, Label = CountLabel.CountOfLimit, Icon = WheelIcon.Traffic },
+            new Entry { Slice = WheelSlice.RecordTraffic, Page = GoaliesPage, Name = "Record Traffic", ActiveName = "Stop Recording",
+                        Command = "/recordtraffic", ActiveCommand = "/stoprecord",
+                        Removable = true, RemoveVerb = "Discard", Label = CountLabel.Recording, Icon = WheelIcon.RecordTraffic,
+                        Badge = WheelIcon.RecordBadge },
+            new Entry { Slice = WheelSlice.SavePractice, Page = GoaliesPage, Name = "Save Practice", Command = "/saveprac",
+                        Removable = true, RemoveVerb = "Stop", Label = CountLabel.OnOff, Icon = WheelIcon.SavePractice },
+            new Entry { Slice = WheelSlice.TipPractice, Page = GoaliesPage, Name = "Tip Practice", Command = "/tipprac",
+                        Removable = true, RemoveVerb = "Stop", Label = CountLabel.OnOff, Icon = WheelIcon.TipPractice },
+
+            RinkEntry(WheelSlice.Rink1, "Main Rink", "/mainrink"),
+            RinkEntry(WheelSlice.Rink2, "Rink 2", "/rink 2"),
+            RinkEntry(WheelSlice.Rink3, "Rink 3", "/rink 3"),
+            RinkEntry(WheelSlice.Rink4, "Rink 4", "/rink 4"),
+            RinkEntry(WheelSlice.Rink5, "Rink 5", "/rink 5"),
+            new Entry { Slice = WheelSlice.NewRink, Page = RinksPage, Name = "New Rink", Command = "/rink new",
+                        Label = CountLabel.None, Icon = WheelIcon.NewRink, Badge = WheelIcon.PlusBadge,
+                        Yaw = RinkYaw, Pitch = RinkPitch },
+            new Entry { Slice = WheelSlice.TeleportCenter, Page = RinksPage, Name = "Centre Ice", Command = "/tp center",
+                        Label = CountLabel.None, Icon = WheelIcon.TeleportCenter, Yaw = RinkYaw, Pitch = 45f },
+            new Entry { Slice = WheelSlice.TeleportRedNet, Page = RinksPage, Name = "Red Net", Command = "/tp red",
+                        Label = CountLabel.None, Icon = WheelIcon.TeleportRedNet, Yaw = NetYaw, Pitch = NetPitch },
+            new Entry { Slice = WheelSlice.TeleportBlueNet, Page = RinksPage, Name = "Blue Net", Command = "/tp blue",
+                        Label = CountLabel.None, Icon = WheelIcon.TeleportBlueNet, Yaw = NetYaw + 180f, Pitch = NetPitch },
         };
+
+        // A rink is seen from above one side, its length across the slot: the model has red's net
+        // down +X, and from yaw 180 the camera looks down -Z, so red's end is on the left. Centre
+        // ice is seen the same way, closer and lower.
+        private const float RinkYaw = 180f;
+        private const float RinkPitch = 50f;
+
+        // A net's close-up looks at the net from out in the slot, off to the side the skater there
+        // holds their stick on: yaw 55 looks towards red's end (+X), 235 towards blue's.
+        private const float NetYaw = 55f;
+        private const float NetPitch = 35f;
+
+        private static Entry PropEntry(WheelSlice slice, string name, string command) =>
+            new Entry { Slice = slice, Page = PropsPage, Name = name, Command = command, Removable = true, Label = CountLabel.CountOfLimit };
+
+        private static Entry RinkEntry(WheelSlice slice, string name, string command) =>
+            new Entry { Slice = slice, Page = RinksPage, Name = name, Command = command, Label = CountLabel.Players, Icon = WheelIcon.Rink,
+                        Yaw = RinkYaw, Pitch = RinkPitch };
+
+        // ------------------------------------------------------------------
+        // State
+        // ------------------------------------------------------------------
 
         private static readonly FieldInfo TypeField = AccessTools.Field(typeof(Prop), "type");
         private static readonly FieldInfo NameField = AccessTools.Field(typeof(Prop), "displayName");
         private static readonly FieldInfo LimitField = AccessTools.Field(typeof(Prop), "playerSpawnLimit");
-        private static readonly FieldInfo ListField = AccessTools.Field(typeof(PropCatalog), "playerSpawnablePrefabs");
-        private static readonly MethodInfo RenderMethod = AccessTools.Method(typeof(UIPropWheel), "Render");
+        private static readonly FieldInfo SlotsField = AccessTools.Field(typeof(UIPropWheel), "slots");
+        private static readonly FieldInfo ClearedIndexField = AccessTools.Field(typeof(UIPropWheel), "clearedIndex");
         private static readonly MethodInfo MarkDirtyMethod = AccessTools.Method(typeof(UIView), "MarkDirty");
 
         private static GameObject _root;
-        private static List<Prop> _list;
         private static UIPropWheel _wheel;
         private static bool _disabled;
 
-        private static readonly List<Prop> _desired = new List<Prop>();
+        /// <summary>The page showing, or about to: kept between openings of the wheel.</summary>
+        private static int _page;
+        private static readonly bool[] _pageOffered = new bool[PageCount];
+
+        /// <summary>What the wheel should draw: the page's slices, in order.</summary>
+        private static readonly List<Prop> _view = new List<Prop>();
+        private static bool _viewBuilt;
+        private static readonly List<Prop> _scratch = new List<Prop>();
+
+        /// <summary>
+        /// What the wheel's slots hold, slot i for entry i, as our Render left them. Null when
+        /// the game drew them (or nobody yet), and then GetHoveredProp is left to the game too.
+        /// </summary>
+        private static List<Prop> _rendered;
+
         private static readonly WheelSliceState[] _state = new WheelSliceState[PropWheelNetwork.SliceCount];
         private static readonly WheelSliceState[] _painted = new WheelSliceState[PropWheelNetwork.SliceCount];
 
         internal static bool IsPracticeType(PropType type)
         {
             int value = (int)type;
-            return value >= FirstType && value < FirstType + Entries.Length;
+            return value >= FirstType && value < FirstType + PropWheelNetwork.SliceCount;
         }
 
-        /// <summary>Client-side, every frame: keep the wheel's practice slices in step with the server.</summary>
+        /// <summary>The page the wheel is on, 0 for Props.</summary>
+        internal static int CurrentPage => _page;
+
+        internal static string PageTitle(int page) => page >= 0 && page < PageTitles.Length ? PageTitles[page] : string.Empty;
+
+        internal static bool IsPageOffered(int page) => page >= 0 && page < PageCount && _pageOffered[page];
+
+        /// <summary>How many pages there are to step through right now. One means no pager.</summary>
+        internal static int OfferedPageCount
+        {
+            get
+            {
+                int count = 0;
+                for (int i = 0; i < PageCount; i++)
+                    if (_pageOffered[i]) count++;
+                return count;
+            }
+        }
+
+        /// <summary>Our Render drew the slots, so a page change is ours to make.</summary>
+        internal static bool DrawsPages => !_disabled && _rendered != null;
+
+        /// <summary>Client-side, every frame: keep the wheel's pages in step with the server.</summary>
         internal static void Tick()
         {
             if (_disabled || !PropStyle.HasGraphics) return;
@@ -109,6 +268,7 @@ namespace MaxPractice
             try
             {
                 _offered = PropWheelNetwork.TryGetLocalState(_state);
+                if (!_offered) Array.Clear(_state, 0, _state.Length);
 
                 // A closed wheel forgets a right-click on its middle, as the game forgets a
                 // cleared slice. Its own try: trouble there turns off only the middle.
@@ -118,25 +278,19 @@ namespace MaxPractice
                     catch (Exception ex) { MiddleFailed(ex); }
                 }
 
-                List<Prop> list = WheelList();
-                if (list == null) return;
+                UpdatePages();
+                if (OfferedPageCount < 2) PropWheelPager.Hide();
 
-                _desired.Clear();
-                if (_offered)
+                BuildView(_scratch);
+                if (!_viewBuilt || !SameList(_scratch, _view))
                 {
-                    foreach (Entry entry in Entries)
-                    {
-                        if (!_state[(int)entry.Slice].Enabled) continue;
-                        Prop standIn = GetStandIn(entry);
-                        if (standIn != null) _desired.Add(standIn);
-                    }
+                    _view.Clear();
+                    _view.AddRange(_scratch);
+                    _viewBuilt = true;
+                    Array.Copy(_state, _painted, _state.Length);
+                    MarkWheelDirty();
                 }
-
-                if (!IsInPlace(list))
-                {
-                    Rebuild(list);
-                }
-                else if (_desired.Count > 0 && !SameCounts())
+                else if (_view.Count > 0 && !SameStates())
                 {
                     // Same slices, new numbers: let the wheel repaint the labels. Recorded as
                     // painted now, so a closed wheel (which only renders when shown) is not
@@ -148,30 +302,143 @@ namespace MaxPractice
             catch (Exception ex)
             {
                 // Give up for the session rather than fight the wheel every frame.
-                _disabled = true;
-                _offered = false;
-                Debug.LogWarning("[MaxPractice] Prop wheel slices disabled: " + ex.Message);
-                try { RemoveFromWheel(); } catch { }
-                try { RemoveMiddle(); } catch { }
+                Disable("Prop wheel pages disabled: " + ex.Message);
             }
+        }
+
+        /// <summary>Hand the wheel back to the game for the rest of the session.</summary>
+        private static void Disable(string reason)
+        {
+            if (_disabled) return;
+            _disabled = true;
+            _offered = false;
+            Debug.LogWarning("[MaxPractice] " + reason);
+            try { ResetWheel(); } catch { }
+            try { RemoveMiddle(); } catch { }
+            try { PropWheelPager.Dispose(); } catch { }
         }
 
         /// <summary>Take the slices off the wheel and drop the stand-ins. Called on plugin disable.</summary>
         internal static void Dispose()
         {
-            try { RemoveFromWheel(); } catch { }
+            try { ResetWheel(); } catch { }
             try { RemoveMiddle(); } catch { }
+            try { PropWheelPager.Dispose(); } catch { }
 
-            foreach (Entry entry in Entries) entry.StandIn = null;
+            foreach (Entry entry in Entries)
+            {
+                entry.StandIn = null;
+                entry.HasModel = false;
+            }
             if (_root != null)
             {
                 try { UnityEngine.Object.Destroy(_root); } catch { }
                 _root = null;
             }
+            try { PropWheelModels.Dispose(); } catch { }
             _wheel = null;
             _disabled = false;
             _offered = false;
             _middleFailed = false;
+            _page = PropsPage;
+            _view.Clear();
+            _viewBuilt = false;
+            _rendered = null;
+            _hoverPatched = null;
+            Array.Clear(_pageOffered, 0, _pageOffered.Length);
+        }
+
+        // ------------------------------------------------------------------
+        // Pages
+        // ------------------------------------------------------------------
+
+        private static void UpdatePages()
+        {
+            // Props is the game's own page and is always there. The others need the server.
+            _pageOffered[PropsPage] = true;
+            for (int page = 1; page < PageCount; page++)
+            {
+                bool any = false;
+                if (_offered)
+                {
+                    foreach (Entry entry in Entries)
+                    {
+                        if (entry.Page == page && _state[(int)entry.Slice].Enabled) { any = true; break; }
+                    }
+                }
+                _pageOffered[page] = any;
+            }
+
+            if (!_pageOffered[_page]) _page = PropsPage;
+        }
+
+        /// <summary>
+        /// Step <paramref name="direction"/> pages (wrapping round, skipping pages with nothing on
+        /// them) and draw the new page now, with nothing under the pointer until it moves again.
+        /// </summary>
+        internal static void StepPage(int direction, UIPropWheel wheel)
+        {
+            if (direction == 0 || !DrawsPages) return;
+
+            int next = _page;
+            for (int i = 1; i <= PageCount; i++)
+            {
+                int candidate = ((_page + Math.Sign(direction) * i) % PageCount + PageCount) % PageCount;
+                if (_pageOffered[candidate]) { next = candidate; break; }
+            }
+            if (next == _page) return;
+
+            _page = next;
+            BuildView(_scratch);
+            _view.Clear();
+            _view.AddRange(_scratch);
+            _viewBuilt = true;
+            MarkWheelDirty();
+
+            // What was under the pointer, and the slot a right-click darkened, were the old
+            // page's.
+            if (wheel != null)
+            {
+                if (wheel.Menu != null) wheel.Menu.HoveredIndex = -1;
+                ClearedIndexField?.SetValue(wheel, -1);
+            }
+            _middleCleared = false;
+        }
+
+        /// <summary>The page's slices, in wheel order: on Props, the game's own first.</summary>
+        private static void BuildView(List<Prop> into)
+        {
+            into.Clear();
+
+            if (_page == PropsPage)
+            {
+                IReadOnlyList<Prop> game = PropCatalog.PlayerSpawnablePrefabs;
+                for (int i = 0; i < game.Count; i++)
+                    if (game[i] != null) into.Add(game[i]);
+            }
+
+            if (!_offered) return;
+            foreach (Entry entry in Entries)
+            {
+                if (entry.Page != _page || !_state[(int)entry.Slice].Enabled) continue;
+                Prop standIn = GetStandIn(entry);
+                if (standIn != null) into.Add(standIn);
+            }
+        }
+
+        private static bool SameList(List<Prop> a, List<Prop> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+                if (!ReferenceEquals(a[i], b[i])) return false;
+            return true;
+        }
+
+        private static bool SameStates()
+        {
+            for (int i = 0; i < _state.Length; i++)
+                if (!_state[i].Equals(_painted[i])) return false;
+            return true;
         }
 
         // ------------------------------------------------------------------
@@ -193,21 +460,24 @@ namespace MaxPractice
             if (entry == null) return;
 
             // The slice may have been on screen a moment longer than the offer lasted.
-            if (!PropWheelNetwork.TryGetLocalState(_state) || !_state[(int)entry.Slice].Enabled) return;
+            if (!PropWheelNetwork.TryGetLocalState(_state)) return;
+            WheelSliceState state = _state[(int)entry.Slice];
+            if (!state.Enabled) return;
 
             if (clear)
             {
-                PropRemovalNetwork.RequestRemoveKind(entry.Slice);
+                if (entry.Removable) PropRemovalNetwork.RequestRemoveKind(entry.Slice);
                 return;
             }
 
+            string command = state.Active && entry.ActiveCommand != null ? entry.ActiveCommand : entry.Command;
             try
             {
-                EventManager.Trigger(new ChatMessageSendRequested(entry.SpawnCommand, false));
+                EventManager.Trigger(new ChatMessageSendRequested(command, false));
             }
             catch (Exception ex)
             {
-                Debug.LogWarning($"[MaxPractice] Could not send {entry.SpawnCommand} from the prop wheel: {ex.Message}");
+                Debug.LogWarning($"[MaxPractice] Could not send {command} from the prop wheel: {ex.Message}");
             }
         }
 
@@ -216,8 +486,8 @@ namespace MaxPractice
         // ------------------------------------------------------------------
         //
         // In the game the middle of the wheel picks nothing. It is the dead zone the pointer
-        // starts in and crosses on its way to a slice. Here it works like one more slice, for
-        // every prop at once:
+        // starts in and crosses on its way to a slice. On the Props page it works like one more
+        // slice, for every prop at once:
         //
         //   * It reads "Remove All", and lights up like a slice while the pointer is in it.
         //   * Lit while the player has something out, it shows the prompt a lit slice shows (the
@@ -245,7 +515,9 @@ namespace MaxPractice
         private const string PromptText = "{<Mouse>/rightButton} REMOVE ALL";
 
         // What the slot template calls its parts, and the classes RadialMenu and UIPropWheel give a slot.
-        private const string NamePart = "Name";
+        internal const string NamePart = "Name";
+        private const string CountPart = "Count";
+        private const string PreviewPart = "Preview";
         private const string PromptPart = "Remove";
         private const string SlotClass = "slot";
         private const string HoveredClass = "hovered";
@@ -254,6 +526,7 @@ namespace MaxPractice
         private static readonly FieldInfo IsOpenField = AccessTools.Field(typeof(UIPropWheel), "isOpen");
         private static readonly FieldInfo PointerMovedField = AccessTools.Field(typeof(UIPropWheel), "hasPointerMoved");
         private static readonly FieldInfo WedgesField = AccessTools.Field(typeof(RadialMenu), "wedges");
+        private static readonly FieldInfo FillColorField = AccessTools.Field(typeof(RadialMenu), "fillColor");
         private static readonly FieldInfo HoveredColorField = AccessTools.Field(typeof(RadialMenu), "hoveredColor");
         private static readonly FieldInfo GapField = AccessTools.Field(typeof(RadialMenu), "gap");
 
@@ -275,6 +548,17 @@ namespace MaxPractice
 
         private static readonly HashSet<PropType> _kinds = new HashSet<PropType>();
 
+        /// <summary>The wheel is open: UpdateOpen has not closed it this frame.</summary>
+        internal static bool IsOpen(UIPropWheel wheel) =>
+            IsOpenField == null || !(IsOpenField.GetValue(wheel) is bool isOpen) || isOpen;
+
+        /// <summary>The wheel's own colours for a slice at rest and under the pointer.</summary>
+        internal static void MenuColors(RadialMenu menu, out Color fill, out Color hovered)
+        {
+            fill = FillColorField != null && FillColorField.GetValue(menu) is Color f ? f : new Color(0f, 0f, 0f, 0.6f);
+            hovered = HoveredColorField != null && HoveredColorField.GetValue(menu) is Color h ? h : Color.white;
+        }
+
         /// <summary>
         /// After the open wheel has handled its own input for the frame (UIPropWheel.UpdateOpen):
         /// light the middle while the pointer is in it, and clear everything on a right-click there.
@@ -287,7 +571,7 @@ namespace MaxPractice
             if (menu == null) return;
             _wheel = wheel;
 
-            if (!_offered || !wheel.IsVisible || !EnsureMiddle(menu) || !Arrange(menu))
+            if (!_offered || _page != PropsPage || !DrawsPages || !wheel.IsVisible || !EnsureMiddle(menu) || !Arrange(menu))
             {
                 ShowMiddle(false);
                 return;
@@ -298,9 +582,8 @@ namespace MaxPractice
 
             // The wheel's own rules for what is under the pointer: nothing until the pointer has
             // moved since the wheel opened, and the middle is the dead zone GetSliceAt turns down.
-            bool open = IsOpenField == null || !(IsOpenField.GetValue(wheel) is bool isOpen) || isOpen;
             bool moved = PointerMovedField == null || !(PointerMovedField.GetValue(wheel) is bool hasMoved) || hasMoved;
-            bool inside = open && moved && IsPointerInMiddle(wheel, menu);
+            bool inside = IsOpen(wheel) && moved && IsPointerInMiddle(wheel, menu);
 
             if (!inside) _middleCleared = false;
             bool lit = inside && !_middleCleared;
@@ -349,7 +632,7 @@ namespace MaxPractice
         /// <summary>The local player has a prop of any kind out, the game's or a practice one.</summary>
         private static bool HasAnythingOut()
         {
-            for (int i = 0; i < _state.Length; i++)
+            for (int i = 0; i < PropWheelNetwork.PropSliceCount; i++)
                 if (_state[i].Count > 0) return true;
 
             Player local = PlayerRegistry.LocalPlayer;
@@ -383,24 +666,7 @@ namespace MaxPractice
             middle.style.justifyContent = Justify.Center;
             middle.style.display = DisplayStyle.None;
 
-            // The slot classes, for the game's look. None of a slot's placement or size: the
-            // parts stack in the middle of the disc. Transparent itself, like a slot.
-            // EnableInClassList, not AddToClassList: binding AddToClassList against this Unity's
-            // UIElementsModule needs netstandard 2.1, which a net48 build does not have (CS1705).
-            var slot = new VisualElement { pickingMode = PickingMode.Ignore };
-            slot.EnableInClassList(SlotClass, true);
-            Unplace(slot);
-            slot.style.width = StyleKeyword.Auto;
-            slot.style.height = StyleKeyword.Auto;
-            slot.style.flexDirection = FlexDirection.Column;
-            slot.style.alignItems = Align.Center;
-            slot.style.justifyContent = Justify.Center;
-            slot.style.paddingLeft = 0f;
-            slot.style.paddingRight = 0f;
-            slot.style.paddingTop = 0f;
-            slot.style.paddingBottom = 0f;
-            slot.style.backgroundColor = Color.clear;
-            slot.style.backgroundImage = StyleKeyword.None;
+            VisualElement slot = NewSlotShell();
             middle.Add(slot);
 
             var name = new Label(MiddleText) { name = NamePart, pickingMode = PickingMode.Ignore };
@@ -430,10 +696,38 @@ namespace MaxPractice
         }
 
         /// <summary>
+        /// An element carrying the classes a slot gets, so the game's stylesheet draws what goes
+        /// in it the way it draws a slot's parts. None of a slot's placement or size: what goes
+        /// in it stacks in the middle. Transparent itself, like a slot. Used by the middle and by
+        /// the pager's page title.
+        ///
+        /// EnableInClassList, not AddToClassList: binding AddToClassList against this Unity's
+        /// UIElementsModule needs netstandard 2.1, which a net48 build does not have (CS1705).
+        /// </summary>
+        internal static VisualElement NewSlotShell()
+        {
+            var slot = new VisualElement { pickingMode = PickingMode.Ignore };
+            slot.EnableInClassList(SlotClass, true);
+            Unplace(slot);
+            slot.style.width = StyleKeyword.Auto;
+            slot.style.height = StyleKeyword.Auto;
+            slot.style.flexDirection = FlexDirection.Column;
+            slot.style.alignItems = Align.Center;
+            slot.style.justifyContent = Justify.Center;
+            slot.style.paddingLeft = 0f;
+            slot.style.paddingRight = 0f;
+            slot.style.paddingTop = 0f;
+            slot.style.paddingBottom = 0f;
+            slot.style.backgroundColor = Color.clear;
+            slot.style.backgroundImage = StyleKeyword.None;
+            return slot;
+        }
+
+        /// <summary>
         /// Take back where the game's slot rules put an element, and keep how they draw it.
         /// Inline values beat the stylesheet, so this is all it takes.
         /// </summary>
-        private static void Unplace(VisualElement element)
+        internal static void Unplace(VisualElement element)
         {
             IStyle style = element.style;
             style.position = Position.Relative;
@@ -488,6 +782,9 @@ namespace MaxPractice
             VisualElement slots = menu.contentContainer;
             for (int i = 0; slots != null && i < slots.childCount; i++)
             {
+                // A practice slot's prompt may carry a word of ours in place of the game's.
+                if (_rendered != null && i < _rendered.Count && EntryFor(_rendered[i]) != null) continue;
+
                 ControlText prompt = slots[i].Q<ControlText>(PromptPart);
                 if (prompt == null || string.IsNullOrEmpty(prompt.Text)) continue;
 
@@ -509,12 +806,7 @@ namespace MaxPractice
             _middlePrompting = prompting;
 
             Color background = Color.clear;
-            if (lit && menu != null)
-            {
-                background = HoveredColorField != null && HoveredColorField.GetValue(menu) is Color hoveredColor
-                    ? hoveredColor
-                    : Color.white;
-            }
+            if (lit && menu != null) MenuColors(menu, out _, out background);
 
             _middle.style.backgroundColor = background;
             _middleSlot.EnableInClassList(HoveredClass, lit);
@@ -560,107 +852,240 @@ namespace MaxPractice
         // Wheel rendering
         // ------------------------------------------------------------------
 
+        private static MethodInfo _reconcile;
+        private static MethodInfo _clear;
+        private static bool? _hoverPatched;
+
         /// <summary>
-        /// After the wheel reconciles its slots: write our own count into each practice
-        /// slot. The wheel counts spawned game props of the slot's type, which for a stand-in
-        /// is always zero - the real number is the server's (PropWheelNetwork).
+        /// In place of UIPropWheel.Render: reconcile the slots against the page rather than
+        /// PropCatalog's list. False hands the render back to the game: the pages are off, or
+        /// GetHoveredProp is not ours, and then the slots must be the list it reads.
+        /// </summary>
+        internal static bool Render(UIPropWheel wheel)
+        {
+            _wheel = wheel;
+
+            if (_disabled || !HoverPatched())
+            {
+                _rendered = null;
+                return false;
+            }
+
+            object slots = SlotsField != null ? SlotsField.GetValue(wheel) : null;
+            if (slots == null || !ResolveSlotMethods(slots))
+            {
+                _rendered = null;
+                return false;
+            }
+
+            // Before the first Tick has built a page, the game's list is the Props page.
+            IReadOnlyList<Prop> source = _viewBuilt ? (IReadOnlyList<Prop>)_view : PropCatalog.PlayerSpawnablePrefabs;
+
+            // The slots only ever lose some and gain some on the end. Anything else - a new
+            // page, or slots someone else drew - starts again from nothing.
+            if (_rendered == null || !IsPrefixOf(_rendered, source))
+                _clear.Invoke(slots, null);
+
+            _reconcile.Invoke(slots, new object[] { source });
+
+            if (_rendered == null) _rendered = new List<Prop>();
+            _rendered.Clear();
+            for (int i = 0; i < source.Count; i++)
+                if (source[i] != null) _rendered.Add(source[i]);   // Reconcile skips a destroyed key too
+
+            RadialMenu menu = wheel.Menu;
+            if (menu != null && menu.Count != _rendered.Count)
+            {
+                // Not what a reconcile can leave behind. Hand the wheel back to the game rather
+                // than let a slot pick something else.
+                Disable($"Prop wheel pages disabled: {menu.Count} slots for {_rendered.Count} slices.");
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>A failed Render prefix: the game draws from here on.</summary>
+        internal static void RenderFailed(Exception ex) => Disable("Prop wheel pages disabled: " + ex.Message);
+
+        /// <summary>
+        /// In place of UIPropWheel.GetHoveredProp, while our Render drew the slots: the slice
+        /// under the pointer, read off the list the slots were drawn from.
+        /// </summary>
+        internal static bool TryGetHovered(UIPropWheel wheel, out Prop prop)
+        {
+            prop = null;
+            if (_rendered == null) return false;
+
+            RadialMenu menu = wheel != null ? wheel.Menu : null;
+            if (menu == null || menu.Count != _rendered.Count) return true;
+
+            int index = menu.HoveredIndex;
+            if (index >= 0 && index < _rendered.Count) prop = _rendered[index];
+            return true;
+        }
+
+        /// <summary>Clear the slots, so the next render, ours or the game's, starts from nothing.</summary>
+        private static void ResetWheel()
+        {
+            if (_wheel != null && _rendered != null && SlotsField != null)
+            {
+                object slots = SlotsField.GetValue(_wheel);
+                if (slots != null && ResolveSlotMethods(slots)) _clear.Invoke(slots, null);
+            }
+            _rendered = null;
+            MarkWheelDirty();
+        }
+
+        private static bool ResolveSlotMethods(object slots)
+        {
+            if (_reconcile != null && _clear != null) return true;
+            Type type = slots.GetType();
+            _reconcile = AccessTools.Method(type, "Reconcile");
+            _clear = AccessTools.Method(type, "Clear", Type.EmptyTypes);
+            return _reconcile != null && _clear != null;
+        }
+
+        /// <summary>Our GetHoveredProp prefix is in place. Without it a slot of ours would pick the game's list.</summary>
+        private static bool HoverPatched()
+        {
+            if (_hoverPatched == null) _hoverPatched = IsPatchedBy(typeof(UIPropWheel), "GetHoveredProp", typeof(PropWheelHoverPatch));
+            return _hoverPatched.Value;
+        }
+
+        internal static bool IsPatchedBy(Type type, string method, Type patchClass)
+        {
+            try
+            {
+                MethodInfo target = AccessTools.Method(type, method);
+                Patches info = target != null ? Harmony.GetPatchInfo(target) : null;
+                if (info == null) return false;
+                foreach (Patch patch in info.Prefixes)
+                    if (patch.PatchMethod != null && patch.PatchMethod.DeclaringType == patchClass) return true;
+                foreach (Patch patch in info.Postfixes)
+                    if (patch.PatchMethod != null && patch.PatchMethod.DeclaringType == patchClass) return true;
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsPrefixOf(List<Prop> drawn, IReadOnlyList<Prop> source)
+        {
+            // Compared against the live keys only, as the slots were made.
+            int j = 0;
+            for (int i = 0; i < drawn.Count; i++)
+            {
+                while (j < source.Count && source[j] == null) j++;
+                if (j >= source.Count || !ReferenceEquals(drawn[i], source[j])) return false;
+                j++;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// After the wheel reconciles its slots: write each practice slot's name, label and
+        /// prompt, and put its icon in. The wheel counts spawned game props of the slot's type,
+        /// which for a stand-in is always zero - the real numbers are the server's
+        /// (PropWheelNetwork).
         /// </summary>
         internal static void AfterRender(UIPropWheel wheel)
         {
             _wheel = wheel;
+            if (_rendered == null) return;
 
             var menu = wheel != null ? wheel.Menu : null;
-            List<Prop> list = WheelList();
-            if (menu == null || list == null) return;
+            VisualElement slots = menu != null ? menu.contentContainer : null;
+            if (slots == null || slots.childCount != _rendered.Count) return;
 
-            VisualElement slots = menu.contentContainer;
-            if (slots == null || slots.childCount != list.Count) return;
-
-            for (int i = 0; i < list.Count; i++)
+            for (int i = 0; i < _rendered.Count; i++)
             {
-                Entry entry = EntryFor(list[i]);
+                // Every slot on our pages, the game's own two included: nine slices make narrow wedges.
+                PropWheelFit.Track(slots[i], slots[i].Q<ModelPreview>(PreviewPart));
+
+                Entry entry = EntryFor(_rendered[i]);
                 if (entry == null) continue;
-
-                WheelSliceState state = _state[(int)entry.Slice];
-                VisualElement slot = slots[i];
-
-                Label count = slot.Q<Label>("Count");
-                if (count != null) count.text = $"{state.Count}/{state.Limit}";
-                slot.EnableInClassList("spawned", state.Count > 0);
+                PaintSlot(slots[i], entry, _state[(int)entry.Slice]);
             }
 
             Array.Copy(_state, _painted, _state.Length);
         }
 
-        private static bool SameCounts()
+        private static void PaintSlot(VisualElement slot, Entry entry, WheelSliceState state)
         {
-            for (int i = 0; i < _state.Length; i++)
+            Label name = slot.Q<Label>(NamePart);
+            if (name != null) name.text = state.Active && entry.ActiveName != null ? entry.ActiveName : entry.Name;
+
+            Label count = slot.Q<Label>(CountPart);
+            if (count != null) count.text = CountText(entry.Label, state);
+
+            // The game shows a slot's right-click prompt only with something of its kind out.
+            slot.EnableInClassList(SpawnedClass, entry.Removable && (state.Active || state.Count > 0));
+
+            if (entry.RemoveVerb != null)
             {
-                if (_state[i].Count != _painted[i].Count || _state[i].Limit != _painted[i].Limit) return false;
+                ControlText prompt = slot.Q<ControlText>(PromptPart);
+                if (prompt != null) prompt.Text = WithVerb(prompt.Text, entry.RemoveVerb);
             }
-            return true;
-        }
 
-        /// <summary>True when the list ends with exactly the slices we want, in order, and has none elsewhere.</summary>
-        private static bool IsInPlace(List<Prop> list)
-        {
-            int ours = 0;
-            for (int i = 0; i < list.Count; i++)
-                if (EntryFor(list[i]) != null) ours++;
-            if (ours != _desired.Count) return false;
+            ModelPreview preview = slot.Q<ModelPreview>(PreviewPart);
+            if (preview == null) return;
 
-            int start = list.Count - _desired.Count;
-            for (int i = 0; i < _desired.Count; i++)
-                if (!ReferenceEquals(list[start + i], _desired[i])) return false;
-            return true;
-        }
-
-        /// <summary>
-        /// Out as a block, a render, back as a block, another render. The first render drops
-        /// every practice slot and leaves the game's where they are; the second appends ours
-        /// in list order - so slot i is list[i] again, which is what a pick relies on.
-        /// </summary>
-        private static void Rebuild(List<Prop> list)
-        {
-            list.RemoveAll(p => EntryFor(p) != null);
-            RenderWheelNow();
-            list.AddRange(_desired);
-            RenderWheelNow();
-            MarkWheelDirty();
-        }
-
-        private static void RemoveFromWheel()
-        {
-            List<Prop> list = WheelList();
-            if (list == null) return;
-            if (list.RemoveAll(p => EntryFor(p) != null) > 0)
+            if (entry.HasModel)
             {
-                RenderWheelNow();
-                MarkWheelDirty();
+                // Set in the same render that made the slot, before it has a size to render at.
+                if (!float.IsNaN(entry.Yaw)) preview.Yaw = entry.Yaw;
+                if (!float.IsNaN(entry.Pitch)) preview.Pitch = entry.Pitch;
+                if (entry.Badge != WheelIcon.None) WheelIconElement.Ensure(preview, entry.Badge, state.Active, name);
+            }
+            else if (entry.Icon != WheelIcon.None)
+            {
+                // Nothing to render: the stand-in has no model.
+                if (preview.Prefab != null) preview.Prefab = null;
+                WheelIconElement.Ensure(preview, entry.Icon, state.Active, name);
             }
         }
 
-        /// <summary>
-        /// Reconcile the wheel's slots against the list right now. Only matters once the wheel
-        /// has rendered (it is captured in AfterRender): before that it has no slots to get
-        /// out of order, and its first render builds them all from the list as it stands.
-        /// </summary>
-        private static void RenderWheelNow()
+        private static string CountText(CountLabel label, WheelSliceState state)
         {
-            if (_wheel == null || !_wheel.IsInitialized || RenderMethod == null) return;
-            RenderMethod.Invoke(_wheel, null);
+            switch (label)
+            {
+                case CountLabel.CountOfLimit:
+                    return $"{state.Count}/{state.Limit}";
+                case CountLabel.OnOff:
+                    return state.Active ? "ON" : "OFF";
+                case CountLabel.Recording:
+                    return state.Active ? "REC" : state.Count > 0 ? "SAVED" : string.Empty;
+                case CountLabel.Players:
+                    if (state.Active) return state.Count > 1 ? $"YOU +{state.Count - 1}" : "YOU";
+                    if (state.Count <= 0) return "EMPTY";
+                    return state.Count == 1 ? "1 PLAYER" : $"{state.Count} PLAYERS";
+                default:
+                    return string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// The prompt with <paramref name="verb"/> in place of the game's "Remove", in the case
+        /// the game wrote it in. A prompt without that word (another language, say) is left alone.
+        /// </summary>
+        private static string WithVerb(string prompt, string verb)
+        {
+            if (string.IsNullOrEmpty(prompt)) return prompt;
+            const string Word = "Remove";
+            int at = prompt.LastIndexOf(Word, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) return prompt;
+
+            string found = prompt.Substring(at, Word.Length);
+            string replacement = found == found.ToUpperInvariant() ? verb.ToUpperInvariant() : verb;
+            return prompt.Substring(0, at) + replacement + prompt.Substring(at + Word.Length);
         }
 
         private static void MarkWheelDirty()
         {
             if (_wheel == null || MarkDirtyMethod == null) return;
             MarkDirtyMethod.Invoke(_wheel, null);
-        }
-
-        private static List<Prop> WheelList()
-        {
-            if (_list == null && ListField != null) _list = ListField.GetValue(null) as List<Prop>;
-            return _list;
         }
 
         // ------------------------------------------------------------------
@@ -683,13 +1108,14 @@ namespace MaxPractice
         }
 
         /// <summary>
-        /// Build a slice's stand-in on first use - in a game scene, by now, so the model can be
+        /// Build a slice's stand-in on first use - in a game scene, by now, so a model can be
         /// copied from the game's own props.
         ///
         /// It has to be an ACTIVE object: the wheel's preview copies the model out with
         /// GetComponentsInChildren&lt;MeshFilter&gt;(), which skips inactive objects. So it
         /// stays active, far below the rink, with forceRenderingOff on every renderer - the
-        /// copy the preview makes has its own renderers, which draw normally.
+        /// copy the preview makes has its own renderers, which draw normally. A slice whose
+        /// model cannot be built has nothing under it, and its slot draws the slice's icon.
         /// </summary>
         private static Prop GetStandIn(Entry entry)
         {
@@ -705,9 +1131,12 @@ namespace MaxPractice
             var go = new GameObject("MaxPractice_Wheel_" + entry.Slice);
             go.transform.SetParent(_root.transform, false);
 
-            BuildModel(entry.Slice, go.transform);
-            foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
-                r.forceRenderingOff = true;
+            entry.HasModel = TryBuildModel(entry, go.transform);
+            if (entry.HasModel)
+            {
+                foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+                    r.forceRenderingOff = true;
+            }
 
             Prop prop = go.AddComponent<Prop>();
             TypeField?.SetValue(prop, entry.Type);
@@ -724,6 +1153,41 @@ namespace MaxPractice
         /// glance - and on the ice the passer is the smaller machine anyway.
         /// </summary>
         private const float PasserPreviewSize = 0.7f;
+
+        /// <summary>
+        /// Put the slice's model under <paramref name="parent"/>. False, with nothing left under
+        /// it, when there is no model to show: the slot then draws the slice's icon.
+        /// </summary>
+        private static bool TryBuildModel(Entry entry, Transform parent)
+        {
+            bool built;
+            try
+            {
+                if (entry.Page == PropsPage)
+                {
+                    BuildModel(entry.Slice, parent);
+                    built = true;
+                }
+                else
+                {
+                    built = PropWheelModels.Build(entry.Slice, parent);
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[MaxPractice] Prop wheel: could not build the {entry.Name} model, so it shows an icon: {e.Message}");
+                built = false;
+            }
+
+            built &= parent.GetComponentInChildren<MeshFilter>() != null;
+            if (!built && entry.Icon != WheelIcon.None)
+            {
+                for (int i = parent.childCount - 1; i >= 0; i--)
+                    UnityEngine.Object.DestroyImmediate(parent.GetChild(i).gameObject);
+                return false;
+            }
+            return true;
+        }
 
         private static void BuildModel(WheelSlice slice, Transform parent)
         {
@@ -821,14 +1285,40 @@ namespace MaxPractice
         }
     }
 
-    /// <summary>Picks the wheel's count labels up after every slot reconcile.</summary>
+    /// <summary>The wheel draws the page that is showing, not PropCatalog's list; then the labels.</summary>
     [HarmonyPatch(typeof(UIPropWheel), "Render")]
     internal static class PropWheelRenderPatch
     {
+        private static bool Prefix(UIPropWheel __instance)
+        {
+            try { return !PropWheel.Render(__instance); }
+            catch (Exception ex)
+            {
+                PropWheel.RenderFailed(ex);
+                return true;
+            }
+        }
+
         private static void Postfix(UIPropWheel __instance)
         {
             try { PropWheel.AfterRender(__instance); }
             catch { }
+        }
+    }
+
+    /// <summary>The slice under the pointer, read off the page the slots were drawn from.</summary>
+    [HarmonyPatch(typeof(UIPropWheel), "GetHoveredProp")]
+    internal static class PropWheelHoverPatch
+    {
+        private static bool Prefix(UIPropWheel __instance, ref Prop __result)
+        {
+            try { return !PropWheel.TryGetHovered(__instance, out __result); }
+            catch
+            {
+                // Better that nothing is picked than the game's list is read for our slots.
+                __result = null;
+                return false;
+            }
         }
     }
 
@@ -856,12 +1346,18 @@ namespace MaxPractice
         }
     }
 
-    /// <summary>After the open wheel's own input each frame: the middle's highlight and its right-click.</summary>
+    /// <summary>
+    /// After the open wheel's own input each frame: the pager (page steps, its arrows), then the
+    /// middle's highlight and its right-click.
+    /// </summary>
     [HarmonyPatch(typeof(UIPropWheel), "UpdateOpen")]
     internal static class PropWheelMiddlePatch
     {
         private static void Postfix(UIPropWheel __instance)
         {
+            try { PropWheelPager.AfterUpdateOpen(__instance); }
+            catch (Exception ex) { PropWheelPager.Failed(ex); }
+
             try { PropWheel.AfterUpdateOpen(__instance); }
             catch (Exception ex) { PropWheel.MiddleFailed(ex); }
         }

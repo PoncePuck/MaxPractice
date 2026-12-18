@@ -1749,7 +1749,51 @@ namespace MaxPractice
                 return false;
             }
         }
-        
+
+        /// <summary>
+        /// Despawn every traffic dummy <paramref name="steamId"/> owns: the bare /cleartraffic,
+        /// and right-click on the prop wheel's Traffic slice. Returns how many were despawned.
+        /// </summary>
+        public static int ClearOwnedTraffic(ulong steamId)
+        {
+            if (!MaxPracticePlugin.PlayerOwnedTraffic.TryGetValue(steamId, out var ownedTraffic))
+                return 0;
+
+            int cleared = 0;
+            foreach (var trafficPlayer in ownedTraffic.ToArray())
+            {
+                if (trafficPlayer == null) continue;
+
+                MaxPracticePlugin.FakePlayers.Remove(trafficPlayer);
+                MaxPracticePlugin.TrafficDummies.Remove(trafficPlayer);
+                AISkaters.Remove(trafficPlayer);
+                RedAISkaters.Remove(trafficPlayer);
+                BlueAISkaters.Remove(trafficPlayer);
+
+                foreach (var kvp in TrafficByNumber.Where(kvp => kvp.Value == trafficPlayer).ToArray())
+                    TrafficByNumber.Remove(kvp.Key);
+
+                // A recorded dummy's playback, as ClearTrafficByNumber stops it.
+                if (PlaybackCoroutines.TryGetValue(trafficPlayer, out var playback))
+                {
+                    var gameMgr = Game.GameManager;
+                    if (gameMgr != null && playback != null)
+                        gameMgr.StopCoroutine(playback);
+                    PlaybackCoroutines.Remove(trafficPlayer);
+                }
+
+                if (trafficPlayer.NetworkObject != null && trafficPlayer.NetworkObject.IsSpawned)
+                {
+                    trafficPlayer.NetworkObject.Despawn(true);
+                    cleared++;
+                }
+            }
+
+            ownedTraffic.Clear();
+            MaxPracticePlugin.PlayerOwnedTraffic.Remove(steamId);
+            return cleared;
+        }
+
         /// <summary>
         /// Clear a specific passer by number
         /// </summary>

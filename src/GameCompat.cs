@@ -423,6 +423,7 @@ namespace MaxPractice
         // ------------------------------------------------------------------
 
         private static FieldInfo _staminaField;
+        private static Action<PlayerBody, float> _setStaminaMethod;
         private static FieldInfo _hasFallenField;
         private static MethodInfo _dashMethod;
         private static MethodInfo _setLastTouchedPuck;
@@ -436,25 +437,39 @@ namespace MaxPractice
             _membersResolved = true;
 
             _staminaField = AccessTools.Field(typeof(PlayerBody), "stamina");
+            // B1692+: stamina is a plain float behind a private SetStamina(float), which also
+            // raises PlayerBodyStaminaChanged and queues the owner-state send. Before that it
+            // was a CompressedNetworkVariable<float, byte> written directly.
+            MethodInfo setStamina = AccessTools.Method(typeof(PlayerBody), "SetStamina", new[] { typeof(float) });
+            if (setStamina != null)
+            {
+                try { _setStaminaMethod = (Action<PlayerBody, float>)Delegate.CreateDelegate(typeof(Action<PlayerBody, float>), setStamina); }
+                catch { _setStaminaMethod = null; }
+            }
             _hasFallenField = AccessTools.Field(typeof(PlayerBody), "hasFallen");
             _dashMethod = AccessTools.Method(typeof(PlayerBody), "Dash", new[] { typeof(float) });
             _setLastTouchedPuck = AccessTools.Method(typeof(Stick), "Server_SetLastTouchedPuck", new[] { typeof(Puck) });
             _shaftPidField = AccessTools.Field(typeof(Stick), "shaftHandlePIDController");
             _bladePidField = AccessTools.Field(typeof(Stick), "bladeHandlePIDController");
 
-            if (_staminaField == null) Debug.LogWarning("[MaxPractice] PlayerBody.stamina not found - infinite stamina is unavailable on this build.");
+            if (_setStaminaMethod == null && _staminaField?.FieldType != typeof(CompressedNetworkVariable<float, byte>))
+                Debug.LogWarning("[MaxPractice] No writable PlayerBody stamina on this build - infinite stamina is unavailable.");
             if (_hasFallenField == null) Debug.LogWarning("[MaxPractice] PlayerBody.hasFallen not found - AI players cannot be stood back up on this build.");
             if (_dashMethod == null) Debug.LogWarning("[MaxPractice] PlayerBody.Dash(float) not found - AI goalies cannot dash on this build.");
         }
 
-        /// <summary>Server only. Writes the body's stamina network variable.</summary>
+        /// <summary>Server only. Writes the body's stamina.</summary>
         public static void SetStamina(PlayerBody body, float value)
         {
             if (body == null) return;
             ResolveMembers();
             try
             {
-                if (_staminaField?.GetValue(body) is CompressedNetworkVariable<float, byte> stamina && stamina.Value != value)
+                if (_setStaminaMethod != null)
+                {
+                    if (body.Stamina != value) _setStaminaMethod(body, value);
+                }
+                else if (_staminaField?.GetValue(body) is CompressedNetworkVariable<float, byte> stamina && stamina.Value != value)
                     stamina.Value = value;
             }
             catch { }
@@ -502,6 +517,74 @@ namespace MaxPractice
 
         public static void DashLeft(PlayerBody body) => Dash(body, -1f);
         public static void DashRight(PlayerBody body) => Dash(body, 1f);
+
+        // ------------------------------------------------------------------
+        // Look angle relay
+        // ------------------------------------------------------------------
+
+        private delegate void LookAngleRpc3(PlayerInput input, short x, short y, RpcParams rpcParams);
+        private delegate void LookAngleRpc4(PlayerInput input, short x, short y, ushort sequence, RpcParams rpcParams);
+
+        private static LookAngleRpc3 _lookAngleRpc3;
+        private static LookAngleRpc4 _lookAngleRpc4;
+        private static AccessTools.FieldRef<PlayerInput, ushort> _lookAngleSequence;
+        private static ushort _fallbackLookAngleSequence;
+        private static bool _lookAngleResolved;
+
+        private static void ResolveLookAngle()
+        {
+            if (_lookAngleResolved) return;
+            _lookAngleResolved = true;
+
+            foreach (MethodInfo m in typeof(PlayerInput).GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (m.Name != "Server_LookAngleInputRpc") continue;
+                ParameterInfo[] p = m.GetParameters();
+                try
+                {
+                    if (p.Length == 4 && p[2].ParameterType == typeof(ushort))
+                        _lookAngleRpc4 = (LookAngleRpc4)Delegate.CreateDelegate(typeof(LookAngleRpc4), m);
+                    else if (p.Length == 3)
+                        _lookAngleRpc3 = (LookAngleRpc3)Delegate.CreateDelegate(typeof(LookAngleRpc3), m);
+                }
+                catch { }
+            }
+
+            if (_lookAngleRpc4 != null && AccessTools.Field(typeof(PlayerInput), "lookAngleSequence")?.FieldType == typeof(ushort))
+                _lookAngleSequence = AccessTools.FieldRefAccess<PlayerInput, ushort>("lookAngleSequence");
+
+            if (_lookAngleRpc3 == null && _lookAngleRpc4 == null)
+                Debug.LogWarning("[MaxPractice] PlayerInput.Server_LookAngleInputRpc not found - AI goalie head turns won't reach clients on this build.");
+        }
+
+        /// <summary>
+        /// Server only. Send an AI player's look angle the way the game's own
+        /// Client_LookAngleInputRpc relay does. B1692 added a ushort sequence to
+        /// Server_LookAngleInputRpc (receivers drop anything older than what they have
+        /// applied). It comes from PlayerInput's private lookAngleSequence, which is also
+        /// what a late joiner's reliable resync sends, so that counter is advanced here too.
+        /// </summary>
+        public static void SendLookAngle(PlayerInput input, short x, short y, BaseRpcTarget target)
+        {
+            if (input == null || target == null) return;
+            ResolveLookAngle();
+            RpcParams rpcParams = target;
+            try
+            {
+                if (_lookAngleRpc4 != null)
+                {
+                    ushort sequence = _lookAngleSequence != null
+                        ? ++_lookAngleSequence(input)
+                        : ++_fallbackLookAngleSequence;
+                    _lookAngleRpc4(input, x, y, sequence, rpcParams);
+                }
+                else
+                {
+                    _lookAngleRpc3?.Invoke(input, x, y, rpcParams);
+                }
+            }
+            catch { }
+        }
 
         /// <summary>
         /// Server only. Make <paramref name="puck"/> the stick's "last touched puck" -
