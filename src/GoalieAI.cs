@@ -164,7 +164,7 @@ namespace MaxPractice
             _lookAngleSentX = x;
             _lookAngleSentY = y;
             _lookAngleSentValid = true;
-            playerInput.Server_LookAngleInputRpc(x, y, playerInput.RpcTarget.Everyone);
+            Game.SendLookAngle(playerInput, x, y, playerInput.RpcTarget.Everyone);
         }
 
         private bool isIntermission = false;
