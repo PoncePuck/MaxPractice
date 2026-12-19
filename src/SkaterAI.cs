@@ -676,6 +676,7 @@ namespace MaxPractice
 
                 if (distSqr >= closestDistSqr) continue;
                 if (distSqr > maxChaseRangeSqr) continue;
+                if (MaxPracticePlugin.IsPropPuck(puck)) continue;
 
                 // Check if this puck was last touched by our TargetPlayer
                 if (TargetPlayer != null)
