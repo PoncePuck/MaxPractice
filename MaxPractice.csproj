@@ -18,7 +18,7 @@
   <PropertyGroup>
     <GameDir>C:\Program Files (x86)\Steam\steamapps\common\Puck</GameDir>
     <GameManaged>$(GameDir)\Puck_Data\Managed</GameManaged>
-    <DeployDir>$(GameDir)\Plugins\MaxPractice\B1572</DeployDir>
+    <PluginDir>$(GameDir)\Plugins\MaxPractice</PluginDir>
   </PropertyGroup>
 
   <!--
@@ -28,13 +28,14 @@
     without the player force-enabling it - when that folder's number matches the game
     build exactly. (Dedicated servers load it either way, with a warning.)
 
-    Pass the build number to deploy into that folder:
-        dotnet build -p:GameBuild=<number shown as "B<number>" in the game>
-    Without it the DLL goes to the plugin root, as before.
+    So the build number is never written down here: DetectGameBuild reads it from the
+    installed game on every build and deploys to $(PluginDir)\B<number>. The game's own
+    number is ApplicationManager.Version, which is Unity's Application.version (the
+    player settings' bundleVersion, e.g. "1692" or "1572.5") cut at the first '.' -
+    and Application.version is stored in Puck_Data\globalgamemanagers, which is what
+    is read. To override (a server on another build, say):
+        dotnet build -p:GameBuild=<number>
   -->
-  <PropertyGroup Condition="'$(GameBuild)' != ''">
-    <DeployDir>$(DeployDir)\B$(GameBuild)</DeployDir>
-  </PropertyGroup>
 
     <!--
       Reference EVERY DLL from the live game's Managed folder so we always
@@ -150,8 +151,81 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
   </ItemGroup>
 
+  <!--
+    Reads Application.version out of globalgamemanagers. Unity serialises strings there
+    as an int32 length, the bytes, then padding to 4, so this walks 4-aligned offsets for
+    a short length-prefixed string that is all digits and dots. In player settings the
+    version sits right after the tvOS and visionOS bundle versions ("1.0", "1.0"), which
+    are the only other such strings near it, so it is the first one whose whole-number
+    part has three or more digits. Fails the build rather than guess.
+  -->
+  <UsingTask TaskName="ReadPuckBuildNumber" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <GlobalGameManagers ParameterType="System.String" Required="true" />
+      <BuildNumber ParameterType="System.String" Output="true" />
+      <VersionString ParameterType="System.String" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        byte[] b = File.ReadAllBytes(GlobalGameManagers);
+        var rx = new Regex(@"^(\d{3,5})(\.\d+)*$");
+        for (int i = 0; i + 8 <= b.Length; i += 4)
+        {
+            int len = BitConverter.ToInt32(b, i);
+            if (len < 3 || len > 16 || i + 4 + len > b.Length) continue;
+            bool ok = true;
+            for (int k = 0; k < len && ok; k++)
+            {
+                byte c = b[i + 4 + k];
+                ok = (c >= (byte)'0' && c <= (byte)'9') || c == (byte)'.';
+            }
+            if (!ok) continue;
+            string s = System.Text.Encoding.ASCII.GetString(b, i + 4, len);
+            Match m = rx.Match(s);
+            if (!m.Success) continue;
+            ushort n;
+            if (!ushort.TryParse(m.Groups[1].Value, out n) || n == 0) continue;
+            VersionString = s;
+            BuildNumber = n.ToString();
+            break;
+        }
+        if (string.IsNullOrEmpty(BuildNumber))
+        {
+            Log.LogError("Could not find the game version in " + GlobalGameManagers +
+                         ". Pass it by hand: dotnet build -p:GameBuild=<number>");
+            return false;
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="DetectGameBuild">
+    <ReadPuckBuildNumber Condition="'$(GameBuild)' == ''"
+                         GlobalGameManagers="$(GameDir)\Puck_Data\globalgamemanagers">
+      <Output TaskParameter="BuildNumber" PropertyName="GameBuild" />
+      <Output TaskParameter="VersionString" PropertyName="GameVersionString" />
+    </ReadPuckBuildNumber>
+    <PropertyGroup>
+      <DeployDir>$(PluginDir)\B$(GameBuild)</DeployDir>
+    </PropertyGroup>
+    <Message Importance="high" Condition="'$(GameVersionString)' != ''"
+             Text="Detected Puck build B$(GameBuild) (Application.version &quot;$(GameVersionString)&quot;)" />
+    <Message Importance="high" Condition="'$(GameVersionString)' == ''"
+             Text="Using Puck build B$(GameBuild) from -p:GameBuild" />
+  </Target>
+
   <!-- Copy DLL into game plugins after build -->
-  <Target Name="CopyToPuckPlugins" AfterTargets="Build">
+  <Target Name="CopyToPuckPlugins" AfterTargets="Build" DependsOnTargets="DetectGameBuild">
+    <ItemGroup>
+      <OtherBuildDirs Include="$([System.IO.Directory]::GetDirectories('$(PluginDir)', 'B*'))"
+                      Condition="Exists('$(PluginDir)')"
+                      Exclude="$(DeployDir)" />
+    </ItemGroup>
+    <Message Importance="high" Condition="'@(OtherBuildDirs)' != ''"
+             Text="Note: other build folders still in $(PluginDir): @(OtherBuildDirs->'%(Filename)%(Extension)', ', ')" />
     <MakeDir Directories="$(DeployDir)" />
     <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="$(DeployDir)" OverwriteReadOnlyFiles="true" />
     <Message Importance="high" Text="Copied $(AssemblyName).dll → $(DeployDir)" />

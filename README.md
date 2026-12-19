@@ -461,9 +461,9 @@ When the config version bumps, the existing file is backed up with a timestamp s
 dotnet build MaxPractice.csproj
 ```
 
-The csproj auto-references every DLL in `<puck-install>/Puck_Data/Managed`, so the build is always against your installed Puck version. After a successful build, the DLL is copied to `<puck-install>/Plugins/MaxPractice/MaxPractice.dll` automatically by the `CopyToPuckPlugins` AfterBuild target.
+The csproj auto-references every DLL in `<puck-install>/Puck_Data/Managed`, so the build is always against your installed Puck version. After a successful build, the `CopyToPuckPlugins` AfterBuild target copies the DLL to `<puck-install>/Plugins/MaxPractice/B<build number>/MaxPractice.dll`.
 
-The game's plugin loader now looks inside the plugin folder for a `B<build number>` subfolder and loads the DLL from the highest one that is not newer than the running game. A plugin only counts as *compatible* when that number matches the game build exactly; otherwise a client has to force-enable it from the Mods screen (a dedicated server loads it anyway and logs a warning). To deploy straight into that folder, pass the number the game shows as `B<number>`:
+The game's plugin loader looks inside the plugin folder for a `B<build number>` subfolder and loads the DLL from the highest one that is not newer than the running game. A plugin only counts as *compatible* when that number matches the game build exactly; otherwise a client has to force-enable it from the Mods screen (a dedicated server loads it anyway and logs a warning). The build number is read from the installed game on every build (Unity's `Application.version`, stored in `Puck_Data/globalgamemanagers`, which is what the game's `ApplicationManager.Version` uses), so the folder follows game updates without editing anything. The build prints the number it found. To deploy for a different build, such as a server on another version, override it:
 
 ```
 dotnet build MaxPractice.csproj -p:GameBuild=<number>
