@@ -75,6 +75,16 @@ public class MaxPracticePlugin : IPuckPlugin
     // keys are reaped in PropNetwork.PruneDead with the other prop registries.
     public static Dictionary<Puck, ConeSet> ConeSets = new Dictionary<Puck, ConeSet>();
 
+    /// <summary>
+    /// True when <paramref name="puck"/> is the anchor of a practice prop (cone, shooter, mini
+    /// net, any prop-wheel prop) or a /cones or /minefield obstacle, not a puck anyone plays.
+    /// Props ride on real game pucks, so they show up in PuckManager.GetPucks: the AI has to
+    /// ask this or it chases and saves furniture. Server-side registries, which is where the
+    /// AI runs.
+    /// </summary>
+    public static bool IsPropPuck(Puck puck) =>
+        puck != null && (PropPucks.ContainsKey(puck) || ConeSets.ContainsKey(puck));
+
     /// <summary>True while any cone put down by <paramref name="set"/>'s use is still on the ice.</summary>
     public static bool AnyConeLeftIn(ConeSet set)
     {

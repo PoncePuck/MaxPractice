@@ -1095,6 +1095,7 @@ namespace MaxPractice
                     {
                         if (puck.gameObject == null || puck.transform == null) continue;
                         if (puck.IsReplay) continue;
+                        if (MaxPracticePlugin.IsPropPuck(puck)) continue;
                         Vector3 pp = puck.transform.position;
                         bool isBehind = isRedTeam ? (pp.z < gPos.z) : (pp.z > gPos.z);
                         if (!isBehind) continue;
@@ -1420,6 +1421,8 @@ namespace MaxPractice
                         if (puck.gameObject == null) continue;
                         if (puck.transform == null) continue;
                         if (puck.IsReplay) continue;
+                        // Props ride on real pucks; a cone or shooter isn't a shot.
+                        if (MaxPracticePlugin.IsPropPuck(puck)) continue;
 
                         Vector3 puckPos = puck.transform.position;
                         bool puckBehindGoalLine = isRedTeam ? (puckPos.z < gPos.z) : (puckPos.z > gPos.z);
