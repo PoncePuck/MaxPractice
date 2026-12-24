@@ -373,10 +373,25 @@ namespace MaxPractice
         }
         
         /// <summary>
-        /// Check if a real goalie player exists on the specified team
+        /// Whether a team's net is spoken for by someone other than this mod's AI goalie.
+        ///
+        /// The goalie SLOT is asked first, and the role only second. A goalie who has left
+        /// the crease for an extra skater - PoncePuck.GoaliePull does exactly this - plays
+        /// as an Attacker while still holding the G position, so a role-only test saw an
+        /// empty net and put an AI goalie into it. The claim is what says the net is theirs:
+        /// the game releases it when the player leaves, changes team or reopens position
+        /// select, and not before.
         /// </summary>
         public static bool HasRealGoalieOnTeam(PlayerTeam team)
         {
+            if (team != PlayerTeam.Red && team != PlayerTeam.Blue) return false;
+
+            // Kept in its own, never-inlined method so a build without
+            // PlayerRegistry.GetPlayerPositions fails here, where it can be caught, and
+            // falls back to the role test below.
+            try { if (IsGoalieSlotClaimed(team)) return true; }
+            catch (Exception) { }
+
             var nm = NetworkManager.Singleton;
             if (nm == null) return false;
             
@@ -390,6 +405,31 @@ namespace MaxPractice
                     return true;
             }
             
+            return false;
+        }
+
+        /// <summary>
+        /// True when the team's G position is claimed by anyone but one of this mod's fake
+        /// players - whatever role that player is skating as right now.
+        /// </summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static bool IsGoalieSlotClaimed(PlayerTeam team)
+        {
+            IReadOnlyList<PlayerPosition> positions = PlayerRegistry.GetPlayerPositions();
+            if (positions == null) return false;
+
+            for (int i = 0; i < positions.Count; i++)
+            {
+                PlayerPosition position = positions[i];
+                if (position == null) continue;
+                if (position.Role != PlayerRole.Goalie || position.Team != team) continue;
+
+                Player holder = position.ClaimedByPlayer;
+                if (holder == null || holder.IsReplay) continue;
+                if (MaxPracticePlugin.FakePlayers.Contains(holder)) continue;
+                return true;
+            }
+
             return false;
         }
         

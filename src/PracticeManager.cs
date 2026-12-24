@@ -505,23 +505,12 @@ public class PracticeManager : MonoBehaviour
         }
     }
     
+    // One definition of "this net is taken", shared with /dummy and the auto-fill in
+    // GoalieAIManager: it counts whoever holds the G position, not only whoever is
+    // currently skating as a goalie. See PracticeHelpers.HasRealGoalieOnTeam.
     private bool HasRealGoalie(PlayerTeam team)
     {
-        var nm = NetworkManager.Singleton;
-        if (nm == null) return false;
-        
-        foreach (var client in nm.ConnectedClientsList)
-        {
-            var p = client?.PlayerObject?.GetComponent<Player>();
-            if (p == null) continue;
-            if (MaxPracticePlugin.FakePlayers.Contains(p)) continue;
-            
-            if (PracticeHelpers.GetPlayerRole(p) == PlayerRole.Goalie && PracticeHelpers.GetPlayerTeam(p) == team)
-            {
-                return true;
-            }
-        }
-        return false;
+        return PracticeHelpers.HasRealGoalieOnTeam(team);
     }
     
     private void SpawnGoalieAI(PlayerTeam team)
