@@ -186,6 +186,14 @@ namespace MaxPractice
                 }
             }
 
+            // The loop above only sees a goalie who is on the ice AS a goalie. One who has
+            // been pulled for an extra skater is spawned as an Attacker - and is not spawned
+            // at all for the moment in between - but still holds the G position, and the net
+            // is still theirs to come back to. Without this the AI stepped into it the second
+            // they left. HasRealGoalieOnTeam asks the slot itself.
+            if (!hasHumanRedGoalie) hasHumanRedGoalie = PracticeHelpers.HasRealGoalieOnTeam(PlayerTeam.Red);
+            if (!hasHumanBlueGoalie) hasHumanBlueGoalie = PracticeHelpers.HasRealGoalieOnTeam(PlayerTeam.Blue);
+
             int humanGoalieCount = (hasHumanRedGoalie ? 1 : 0) + (hasHumanBlueGoalie ? 1 : 0);
             bool isWarmup = phase == GamePhase.Warmup;
 
