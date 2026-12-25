@@ -475,11 +475,26 @@ namespace MaxPractice
                 if (redAIComponent != null) redAIComponent.TriggerIntermission();
                 if (blueAIComponent != null) blueAIComponent.TriggerIntermission();
             }
-
-            if (newPhase == GamePhase.FaceOff)
+            else if (oldPhase == GamePhase.Intermission || newPhase == GamePhase.FaceOff)
             {
+                // Leaving intermission by ANY door. This used to hang off the faceoff alone,
+                // which is the only way the base game ever leaves one - but a mod can put the
+                // game straight back into Play (the shootout does, to run its attempts), and
+                // then nothing told the goalies the break was over. They carried on with
+                // whichever intermission fidget they had drawn - skating up ice, spinning,
+                // crab-dashing off in a random direction, lying down - for the whole shootout.
                 if (redAIComponent != null) redAIComponent.ExitIntermission();
                 if (blueAIComponent != null) blueAIComponent.ExitIntermission();
+            }
+
+            // Back to the crease for a faceoff, and equally for play that resumes WITHOUT one:
+            // out of an intermission the goalie may have wandered anywhere, and out of a
+            // replay its character is still despawned (see the Replay branch above), which
+            // only the faceoff used to undo.
+            bool resumedWithoutFaceOff = newPhase == GamePhase.Play &&
+                                         (oldPhase == GamePhase.Intermission || oldPhase == GamePhase.Replay);
+            if (newPhase == GamePhase.FaceOff || resumedWithoutFaceOff)
+            {
                 RespawnExistingAICharacters();
                 TeleportAndFreezeExistingAI();
             }
