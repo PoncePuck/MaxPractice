@@ -342,7 +342,9 @@ Puck sends every networked position as a 16-bit value scaled by 655, so a coordi
 
 `/dummy`-style commands spawn a goalie that:
 
-- **Tracks the puck** with stick and body (butterfly / standing modes depending on distance)
+- **Tracks the puck** with stick and body (butterfly / standing modes depending on distance). It plays the angle on a puck somebody is carrying and moves onto the puck's actual path once it has been shot; small corrections are a shuffle, and the dash is kept for real distance or a shot that will arrive first
+- **Puts the stick blade on the puck** — the reach is set from how far away the puck is, so one sliding in close meets the blade instead of passing inside it
+- **Stays in its crease** — a hard leash holds it within 3 m of the goal line and 2.25 m of the middle of the net whatever pushed it out, and it skates back before it does anything else
 - **Intercepts long shots** with a held stick instead of always sweeping
 - **Sweeps when dangerous** — only flails the stick when an opposing player is within range (or always in warmup, where sweeping is the desired save-practice behavior)
 - **Attempts outlet passes** to a teammate when the puck is under control and safe
@@ -490,7 +492,7 @@ Plain `libs/` only contains a few non-game packages (SocketIO, Unity addons). Do
 
 The practice-sheet approach — cloning the level's rink templates, redrawing static-batched geometry through `Graphics.DrawMesh` submesh slices, and re-encoding positions against a chunk grid to survive the 16-bit position sync — was worked out first in [Puck-MultiSheet](https://github.com/Dalfan4Puck/Puck-MultiSheet) and [PuckLargeLevel](https://github.com/Jake-Porter/PuckLargeLevel). MaxPractice's implementation is its own, but the problems and their shapes came from reading those. Neither repo carries a licence file, so nothing was copied verbatim.
 
-The goalie AI was adapted from the [ToastersRinkSuite](https://github.com/) reference implementation. Behavior structure (butterfly/standing decision tree, idle fidgets, intermission behaviors, dash overshoot braking, look-RPC replication via `NetworkUtils.CompressFloatToShort`) is ported 1:1 with API adaptations for the current build and MaxPractice integration.
+The goalie AI was adapted from the [ToastersRinkSuite](https://github.com/) reference implementation. Behavior structure (butterfly/standing decision tree, idle fidgets, intermission behaviors, look-RPC replication via `NetworkUtils.CompressFloatToShort`) is ported from it with API adaptations for the current build and MaxPractice integration. The positioning underneath — the crease leash, the steered shuffle that replaced dash overshoot braking, reading a shot's path, and the stick reach — is MaxPractice's own.
 
 ## Support
 
