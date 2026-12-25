@@ -47,7 +47,6 @@ namespace MaxPractice
         private float minPuckSpeed = 2f;
         private float jumpHeight = 1.2f;
         private float lastPokeTime = 0f;
-        private float pokeCooldown = 0.3f;
         private float goalWidth = 1.5f;
 
         private Puck trackedPuck = null;
@@ -55,7 +54,7 @@ namespace MaxPractice
         private Vector3 puckVelocity;
 
         private float stickSweepTime = 0f;
-        private float stickSweepDuration = 0.15f;
+        private float stickSweepDuration = 0.15f;   // set per poke from the stick speed
         private bool isSweeping = false;
         private float sweepDirection = 1f;
 
@@ -537,6 +536,7 @@ namespace MaxPractice
                 {
                     noPuckReturnTimer += _throttleDelta;
                     trackedPuck = null;
+                    ForgetPuck();
 
                     if (noPuckReturnTimer > NO_PUCK_RETURN_DELAY)
                     {
@@ -568,6 +568,7 @@ namespace MaxPractice
                     trackedPuck = puck;
                     try { lastPuckPos = puck.transform.position; } catch { }
                     puckVelocity = Vector3.zero;
+                    ForgetPuck();
                 }
 
                 Vector3 puckPos;
@@ -593,6 +594,16 @@ namespace MaxPractice
                     ReturnToCenter(currentPos, goalPos, isRedTeam);
                     return;
                 }
+
+                // What the goalie has had time to take in. Where it stands, where it thinks
+                // the shot is going, which way it faces, where it puts the stick and when it
+                // pokes are all decided on this, not on the puck's true state; see
+                // PerceivePuck. Only the coarse switches (is the puck in the zone, in the
+                // crease, behind the net) still go on the truth.
+                Vector3 trueVelocity = puckVelocity;
+                try { if (puck.Rigidbody != null) trueVelocity = puck.Rigidbody.linearVelocity; } catch { }
+                RecordPuck(puckPos, trueVelocity);
+                PerceivePuck(puckPos, trueVelocity, out Vector3 seenPos, out Vector3 seenVelocity);
 
                 float puckSpeed = puckVelocity.magnitude;
                 float distToGoal = Vector3.Distance(puckPos, goalPos);
@@ -636,7 +647,7 @@ namespace MaxPractice
                 }
 
                 // Where the puck is actually going, as opposed to where it is.
-                PuckPath path = PredictPuckPath(puck, puckPos, currentPos);
+                PuckPath path = PredictPuckPath(seenPos, seenVelocity, puckPos, currentPos);
 
                 // A slow puck is written off after a second so loose pucks lying around the
                 // zone don't hold the goalie's attention - but not one that is sliding at the
@@ -683,13 +694,13 @@ namespace MaxPractice
                     else
                     {
                         Vector3 goalCenter = new Vector3(goalPos.x, 0f, goalPos.z);
-                        Vector3 puckToGoal = goalCenter - puckPos;
+                        Vector3 puckToGoal = goalCenter - seenPos;
                         puckToGoal.y = 0;
                         float puckToGoalDist = puckToGoal.magnitude;
                         if (puckToGoalDist < 0.1f) puckToGoalDist = 0.1f;
 
                         float ratio = Mathf.Clamp01(comeOutDistance / puckToGoalDist);
-                        Vector3 interceptOnLine = Vector3.Lerp(goalCenter, puckPos, ratio);
+                        Vector3 interceptOnLine = Vector3.Lerp(goalCenter, seenPos, ratio);
                         float comeOutZ = isRedTeam ? (goalPos.z + comeOutDistance) : (goalPos.z - comeOutDistance);
                         interceptPos = new Vector3(interceptOnLine.x, 0, comeOutZ);
 
@@ -820,12 +831,14 @@ namespace MaxPractice
                     }
 
                     if (isSweeping)
-                        UpdateStickSweep(puckPos, currentPos);
+                        UpdateStickSweep(seenPos);
                     else
-                        UpdateStickToTrackPuck(puckPos, currentPos);
+                        UpdateStickToTrackPuck(seenPos);
 
                     float effectivePokeDistance = pokeDistance + (puckSpeed * 0.1f);
-                    if (distToPuck < effectivePokeDistance && Time.time - lastPokeTime > pokeCooldown)
+                    float seenDistToPuck = Vector3.Distance(seenPos, currentPos);
+                    if (distToPuck < effectivePokeDistance && seenDistToPuck < effectivePokeDistance &&
+                        Time.time - lastPokeTime > stickSweepDuration + PokeRest)
                     {
                         if (IsPuckDangerous(puckPos))
                         {
@@ -862,7 +875,7 @@ namespace MaxPractice
                     // Face toward puck (in-crease) or angle toward puck from the goal line.
                     try
                     {
-                        Vector3 toPuck = puckPos - currentPos;
+                        Vector3 toPuck = seenPos - currentPos;
                         toPuck.y = 0;
 
                         if (puckInCrease && toPuck.sqrMagnitude > 0.01f)
@@ -880,7 +893,7 @@ namespace MaxPractice
                         else if (toPuck.sqrMagnitude > 0.01f)
                         {
                             Vector3 forwardDir = isRedTeam ? Vector3.forward : Vector3.back;
-                            Vector3 toPuckFromGoal = puckPos - goalPos;
+                            Vector3 toPuckFromGoal = seenPos - goalPos;
                             toPuckFromGoal.y = 0;
                             float angleTowardPuck = Vector3.SignedAngle(forwardDir, toPuckFromGoal.normalized, Vector3.up);
                             angleTowardPuck = Mathf.Clamp(angleTowardPuck, -45f, 45f);
@@ -939,19 +952,22 @@ namespace MaxPractice
                     isSweeping = true;
                     stickSweepTime = 0f;
                     sweepDirection = angle > 0 ? 1f : -1f;
+                    // As long as the swing takes at the speed the stick is allowed: out, through
+                    // the puck and back is 2 * pi * SweepHalfArc of travel at its quickest point.
+                    stickSweepDuration = Mathf.Clamp(6.3f * SweepHalfArc / StickSpeed, 0.15f, 1.0f);
                 }
             }
             catch { }
         }
 
-        private void UpdateStickSweep(Vector3 puckPos, Vector3 currentPos)
+        private void UpdateStickSweep(Vector3 puckPos)
         {
             if (!isSweeping || playerInput == null || body == null) return;
             try
             {
                 // Real elapsed, not fixedDeltaTime: UpdateStickSweep is called from the
                 // throttled block, which runs roughly every other fixed step, so accruing
-                // 0.02 per 0.04 s made the 0.15 s sweep span 0.30 s of wall clock and
+                // 0.02 per 0.04 s made the sweep span twice its length in wall clock and
                 // suppressed puck tracking for twice as long after every poke.
                 stickSweepTime += _throttleDelta;
                 float progress = stickSweepTime / stickSweepDuration;
@@ -966,24 +982,111 @@ namespace MaxPractice
                 Vector2 aim = StickAnglesFor(puckPos);
                 float yaw = Mathf.Clamp(aim.y + swing, -90f, 90f);
 
-                playerInput.StickRaycastOriginAngleInput.ServerValue = new Vector2(StickPitchFor(puckPos.y, aim.x), yaw);
+                MoveStickToward(new Vector2(StickPitchFor(puckPos.y, aim.x), yaw));
                 if (progress >= 1f) isSweeping = false;
             }
             catch { }
         }
 
-        private void UpdateStickToTrackPuck(Vector3 puckPos, Vector3 currentPos)
+        private void UpdateStickToTrackPuck(Vector3 puckPos)
         {
             if (playerInput == null || body == null) return;
             try
             {
-                // Lead it a touch: the stick is driven to its target, it does not jump there.
-                Vector3 lead = Vector3.ClampMagnitude(new Vector3(puckVelocity.x, 0f, puckVelocity.z) * StickLeadSeconds, StickLeadMax);
-                Vector2 aim = StickAnglesFor(puckPos + lead);
-
-                playerInput.StickRaycastOriginAngleInput.ServerValue = new Vector2(StickPitchFor(puckPos.y, aim.x), aim.y);
+                Vector2 aim = StickAnglesFor(puckPos);
+                MoveStickToward(new Vector2(StickPitchFor(puckPos.y, aim.x), aim.y));
             }
             catch { }
+        }
+
+        /// <summary>The config's stick speed, in degrees per second.</summary>
+        private static float StickSpeed => Mathf.Clamp(ConfigManager.Config.GoalieAIStickSpeed, 30f, 2000f);
+
+        /// <summary>The config's reaction time, in seconds.</summary>
+        private static float ReactionTime => Mathf.Clamp(ConfigManager.Config.GoalieAIReactionTime, 0f, 0.6f);
+
+        /// <summary>
+        /// Swing the stick toward an aim (x pitch, y yaw) no faster than StickSpeed.
+        ///
+        /// The aim used to be written straight to the input, and now that the aim is exact
+        /// that made the stick exact too: on the puck the tick it moved, every tick. An arm
+        /// takes time to get somewhere. It starts from whatever the input holds, so it picks
+        /// up cleanly from an idle fidget or a celebration, which write the input themselves.
+        /// </summary>
+        private void MoveStickToward(Vector2 aim)
+        {
+            Vector2 current = playerInput.StickRaycastOriginAngleInput.ServerValue;
+            playerInput.StickRaycastOriginAngleInput.ServerValue =
+                Vector2.MoveTowards(current, aim, StickSpeed * _throttleDelta);
+        }
+
+        // ------------------------------------------------------------------
+        // Perception
+        //
+        // The goalie does not get to act on the puck's true state. It acts on the puck as it
+        // was ReactionTime ago, carried forward at the speed it had THEN. A puck that keeps
+        // doing what it was doing is therefore seen exactly where it is - there is no lag in
+        // following a shot down the ice, or a skater in a straight line - and anything new
+        // (the shot leaving the stick, the cut back on a deke, a deflection) is not seen until
+        // the reaction time has passed. Which is also what makes a deke work: for that long,
+        // the goalie is still playing the move the shooter has already abandoned.
+        // ------------------------------------------------------------------
+        private const int PerceptionSamples = 32;   // 1.28 s at 25 ticks/s, twice the longest delay
+        private const float PerceptionGap = 0.2f;   // looks further apart than this are not one watch
+        private readonly float[] _seenTimes = new float[PerceptionSamples];
+        private readonly Vector3[] _seenPositions = new Vector3[PerceptionSamples];
+        private readonly Vector3[] _seenVelocities = new Vector3[PerceptionSamples];
+        private int _seenHead = -1;
+        private int _seenCount;
+
+        private void ForgetPuck()
+        {
+            _seenHead = -1;
+            _seenCount = 0;
+        }
+
+        private void RecordPuck(Vector3 position, Vector3 velocity)
+        {
+            _seenHead = (_seenHead + 1) % PerceptionSamples;
+            _seenTimes[_seenHead] = Time.time;
+            _seenPositions[_seenHead] = position;
+            _seenVelocities[_seenHead] = velocity;
+            if (_seenCount < PerceptionSamples) _seenCount++;
+        }
+
+        private void PerceivePuck(Vector3 truePosition, Vector3 trueVelocity, out Vector3 position, out Vector3 velocity)
+        {
+            position = truePosition;
+            velocity = trueVelocity;
+
+            float delay = ReactionTime;
+            if (delay <= 0.001f || _seenCount == 0) return;
+
+            // Newest to oldest: the latest look that is at least `delay` old. A puck that has
+            // not been watched that long yet is judged on the first look there was of it.
+            float cutoff = Time.time - delay;
+            int found = _seenHead;
+            for (int i = 0; i < _seenCount; i++)
+            {
+                int sample = (_seenHead - i + PerceptionSamples) % PerceptionSamples;
+
+                // Looks stop while the goalie is busy with something else (a celebration, a
+                // puck behind the net). One from before such a gap says nothing about now,
+                // and carried forward over seconds it would put the puck in the stands: the
+                // first look after the gap is the first look.
+                if (_seenTimes[sample] < cutoff - PerceptionGap) break;
+
+                found = sample;
+                if (_seenTimes[sample] <= cutoff) break;
+            }
+
+            float age = Time.time - _seenTimes[found];
+            velocity = _seenVelocities[found];
+            position = _seenPositions[found] + velocity * age;
+
+            // Height is taken as it is: carrying a rising puck forward in a straight line
+            // puts it through the roof, and a falling one through the ice.
+            position.y = truePosition.y;
         }
 
         /// <summary>
@@ -1051,7 +1154,7 @@ namespace MaxPractice
         private void ResetStickToCenter()
         {
             if (playerInput == null) return;
-            try { playerInput.StickRaycastOriginAngleInput.ServerValue = new Vector2(30f, 0f); } catch { }
+            try { MoveStickToward(new Vector2(30f, 0f)); } catch { }
         }
 
         /// <summary>
@@ -1093,7 +1196,7 @@ namespace MaxPractice
                 // Clamp tighter than the head (the stick physically can't rotate as far around
                 // the body) and aim slightly downward since the puck is on the ice behind the net.
                 float stickYaw = Mathf.Clamp(yaw, -85f, 85f);
-                playerInput.StickRaycastOriginAngleInput.ServerValue = new Vector2(35f, stickYaw);
+                MoveStickToward(new Vector2(35f, stickYaw));
             }
             catch { }
         }
@@ -1314,9 +1417,8 @@ namespace MaxPractice
         private const float StickReach = 2.5f;
         private const float StickNearestCos = 0.174f;
         private const float StickFarthestCos = 0.819f;
-        private const float StickLeadSeconds = 0.08f;
-        private const float StickLeadMax = 0.6f;
-        private const float SweepHalfArc = 35f;
+        private const float SweepHalfArc = 25f;
+        private const float PokeRest = 0.3f;        // between the end of one poke and the next
 
         /// <summary>
         /// Close a lateral (world X) error by steering the body's velocity: speed up to a
@@ -1383,18 +1485,14 @@ namespace MaxPractice
         /// <summary>
         /// Run the puck's velocity forward to the goal line. Straight-line and flat: the ice
         /// barely slows a puck over the second or two this looks ahead, and a lofted shot
-        /// keeps its heading while it is in the air.
+        /// keeps its heading while it is in the air. Given the puck as the goalie SEES it
+        /// (PerceivePuck), so a shot is not read until the reaction time after it is taken.
         /// </summary>
-        private PuckPath PredictPuckPath(Puck puck, Vector3 puckPos, Vector3 currentPos)
+        private PuckPath PredictPuckPath(Vector3 puckPos, Vector3 velocity, Vector3 truePuckPos, Vector3 currentPos)
         {
             PuckPath path = default;
             path.TimeToGoalie = float.PositiveInfinity;
             path.CrossX = puckPos.x;
-
-            // The rigidbody's own velocity where there is one; puckVelocity is a difference
-            // of two sampled positions and is a tick behind.
-            Vector3 velocity = puckVelocity;
-            try { if (puck != null && puck.Rigidbody != null) velocity = puck.Rigidbody.linearVelocity; } catch { }
 
             float inward = isRedTeam ? 1f : -1f;
             float closing = -velocity.z * inward;           // speed toward the goal line
@@ -1418,7 +1516,7 @@ namespace MaxPractice
             // going now, and running a deke forward in a straight line is how a goalie gets
             // sent the wrong way. Lean into it a little; keep the real anticipation for a
             // puck that has been let go.
-            if (IsPuckOnAStick(puckPos)) drift = Mathf.Clamp(drift, -CarriedLeadMax, CarriedLeadMax);
+            if (IsPuckOnAStick(truePuckPos)) drift = Mathf.Clamp(drift, -CarriedLeadMax, CarriedLeadMax);
 
             path.OnNet = true;
             path.TimeToGoalie = timeToGoalie;

@@ -344,6 +344,7 @@ Puck sends every networked position as a 16-bit value scaled by 655, so a coordi
 
 - **Tracks the puck** with stick and body (butterfly / standing modes depending on distance). It plays the angle on a puck somebody is carrying and moves onto the puck's actual path once it has been shot; small corrections are a shuffle, and the dash is kept for real distance or a shot that will arrive first
 - **Puts the stick blade on the puck** — the reach is set from how far away the puck is, so one sliding in close meets the blade instead of passing inside it
+- **Reacts like a person, not a machine** — it follows a puck that keeps doing what it was doing, but anything new (a shot leaving a stick, the cut back on a deke, a deflection) takes a reaction time to register, and its stick swings at a limited speed. Both are config settings: `GoalieAIReactionTime` and `GoalieAIStickSpeed`. A config file written before they existed doesn't list them — add the two lines by hand to change them
 - **Stays in its crease** — a hard leash holds it within 3 m of the goal line and 2.25 m of the middle of the net whatever pushed it out, and it skates back before it does anything else
 - **Intercepts long shots** with a held stick instead of always sweeping
 - **Sweeps when dangerous** — only flails the stick when an opposing player is within range (or always in warmup, where sweeping is the desired save-practice behavior)
@@ -417,6 +418,10 @@ A config file is auto-generated at `<puck-install>/config/maxpractice.json` on f
   // Goalie AI
   "GoalieAIPersistDuringGame": false,  // always-on AI through every phase
   "EnableGoalieVoting": false,         // allow /votegoalies (/vg)
+  "GoalieAIReactionTime": 0.25,        // seconds before the AI goalie acts on a shot,
+                                       // deke or deflection (0-0.6; 0 = instant)
+  "GoalieAIStickSpeed": 200,           // how fast it can swing its stick, in degrees
+                                       // per second (30-2000; lower = slower)
   "HideAIFromScoreboard": true,        // keep AI goalies, traffic and passers off the
                                        // Tab scoreboard and out of its player count
                                        // (read per machine, not from the server)

@@ -126,6 +126,18 @@ namespace MaxPractice
         // Defaults to false — admins opt in explicitly.
         public bool EnableGoalieVoting = false;
 
+        // How human the AI goalie is. Added without a ConfigVersion bump: a config written
+        // before them simply does not list them and gets these defaults.
+        //
+        // GoalieAIReactionTime - seconds before it acts on anything NEW about the puck: a
+        // shot leaving a stick, a deke, a deflection. A puck that just keeps doing what it
+        // was doing is followed without lag. 0 is instant. Clamped to 0-0.6.
+        //
+        // GoalieAIStickSpeed - how fast it can swing its stick, in degrees per second.
+        // Lower is slower. Clamped to 30-2000.
+        public float GoalieAIReactionTime = 0.25f;
+        public float GoalieAIStickSpeed = 200f;
+
         // When true, the warmup countdown is paused (timer never decrements
         // while Phase == Warmup), so practice-only servers never start games.
         public bool PauseWarmupTimer = false;
