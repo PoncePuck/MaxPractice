@@ -201,13 +201,13 @@ public static class PracticeCommandPatch
                 SendPrivate(ui, clientId, WHITE + "/dummy" + EC + GREY + " - Toggle AI goalie for your team" + EC);
                 SendPrivate(ui, clientId, WHITE + "/minefield" + EC + GREY + " - Scatter 10 cones around you for stickhandling" + EC);
                 SendPrivate(ui, clientId, WHITE + "/cones" + EC + GREY + " - Spawn 5 cones in a line in front of you" + EC);
-                SendPrivate(ui, clientId, WHITE + "/mininet" + EC + GREY + " - Spawn a mini net for shooting practice (eats pucks)" + EC);
+                SendPrivate(ui, clientId, WHITE + "/mininet" + EC + GREY + " - Spawn a mini net for shooting practice" + EC);
                 SendPrivate(ui, clientId, WHITE + "/clearmininet" + EC + GREY + " - Remove your mini net" + EC);
                 SendPrivate(ui, clientId, WHITE + "/spawnpuck (/s)" + EC + GREY + " - Spawn a puck above your stick" + EC);
                 SendPrivate(ui, clientId, WHITE + "/backpass (/bp)" + EC + GREY + " - Spawn puck behind you that passes to your stick" + EC);
                 SendPrivate(ui, clientId, WHITE + "/recordtraffic" + EC + GREY + " - Start recording your movement for traffic" + EC);
                 SendPrivate(ui, clientId, WHITE + "/stoprecord" + EC + GREY + " - Stop recording and save for /traffic" + EC);
-                SendPrivate(ui, clientId, WHITE + "/traffic" + EC + GREY + " - Spawn traffic (5s delay, plays recording if exists)" + EC);
+                SendPrivate(ui, clientId, WHITE + "/traffic" + EC + GREY + " - Spawn traffic (3s delay, plays recording if exists)" + EC);
                 SendPrivate(ui, clientId, WHITE + "/cleartraffic" + EC + GREY + " - Remove all traffic dummies" + EC);
                 SendPrivate(ui, clientId, WHITE + "/clearpucks" + EC + GREY + " - Clear all pucks and spawn one per player" + EC);
                 SendPrivate(ui, clientId, WHITE + "/infinitestamina (/is)" + EC + GREY + " - Toggle infinite stamina" + EC);
@@ -440,7 +440,7 @@ public static class PracticeCommandPatch
                 Vector3 passVelocity;
                 if (MaxPractice.YoyoManager.Instance != null)
                 {
-                    Vector3? ballisticVel = MaxPractice.YoyoManager.Instance.CalculateBallisticVelocityPublic(behindPlayer, stickPos, PracticeConstants.BackpassSpeed, false);
+                    Vector3? ballisticVel = MaxPractice.YoyoManager.Instance.CalculateBallisticVelocityPublic(behindPlayer, stickPos, PracticeConstants.BackpassSpeed);
                     passVelocity = ballisticVel ?? (stickPos - behindPlayer).normalized * PracticeConstants.BackpassSpeed;
                 }
                 else
@@ -536,8 +536,10 @@ public static class PracticeCommandPatch
                     return false;
                 }
                 
-                // Check if we have a saved position
-                if (!MaxPractice.YoyoManager.PlayerPassSettings.TryGetValue(senderSteam, out var settings))
+                // Check if we have a saved position. One on another rink is no use from here,
+                // so it moves to this one.
+                if (!MaxPractice.YoyoManager.PlayerPassSettings.TryGetValue(senderSteam, out var settings)
+                    || !RinkSheets.OnSameSheet(settings.PassFromPosition, player.PlayerBody.transform.position))
                 {
                     // No position saved - save current position with normal speed
                     Vector3 bladePos = player.Stick.BladeHandlePosition;
@@ -824,10 +826,11 @@ public static class PracticeCommandPatch
                 return false;
             }
 
-            // /traffic - spawn traffic with 5 second delay, plays recording if one exists
+            // /traffic - spawn traffic with 3 second delay, plays recording if one exists
             if (cmd == "/traffic")
             {
-                if (!cfg.EnableTraffic)
+                // A limit of zero turns the feature off, so it stays as quiet as EnableTraffic.
+                if (!cfg.EnableTraffic || cfg.TrafficPerPlayer <= 0)
                 {
                     return false;
                 }
@@ -885,7 +888,7 @@ public static class PracticeCommandPatch
                     completedRecording,
                     hasRecording));
 
-                SendPrivate(ui, clientId, GREEN + $"Traffic spawn queued{(hasRecording ? " with recording" : string.Empty)}." + EC);
+                SendPrivate(ui, clientId, GREEN + $"Traffic spawn queued{(hasRecording ? " with recording." : ". Skate clear of this spot.")}" + EC);
                 return false;
             }
 
@@ -1002,6 +1005,10 @@ public static class PracticeCommandPatch
                 PropPose.Clear();   // every prop just went, carried ones included
                 MaxPracticePlugin.PlayerShooter.Clear();
                 MaxPracticePlugin.PlayerMiniNet.Clear();
+                // The pass points go with the machines, as in /unpass. Left behind, the next
+                // /pass came out of a bare patch of ice instead of standing a new machine up.
+                MaxPractice.YoyoManager.PlayerPassSettings.Clear();
+                MaxPractice.YoyoManager.PlayerTapPassSettings.Clear();
 
                 // Count traffic before clearing
                 trafficCount = SkaterAI.AISkaters.Count;
@@ -1296,21 +1303,13 @@ public static class PracticeCommandPatch
                 return false;
             }
 
-            // /mininet - a small net for shooting practice. One per player; it
-            // swallows any puck that crosses the goal line so the ice stays clear.
+            // /mininet - a small net for shooting practice, one per player. Pucks stay
+            // where they land.
             if (cmd == "/mininet" || cmd == "/net")
             {
-                if (!cfg.EnableMiniNet)
+                // A limit of zero turns the feature off, so it stays as quiet as EnableMiniNet.
+                if (!cfg.EnableMiniNet || cfg.MiniNetsPerPlayer <= 0)
                 {
-                    return false;
-                }
-
-                // Every refusal has to come BEFORE the replacement below, or a disabled
-                // server destroys the net the player already has and only then tells them
-                // nets are off - leaving them no way to get it back.
-                if (cfg.MiniNetsPerPlayer <= 0)
-                {
-                    SendPrivate(ui, clientId, RED + "Mini nets are disabled on this server." + EC);
                     return false;
                 }
 
@@ -1545,21 +1544,8 @@ public static class PracticeCommandPatch
                     return false;
                 }
                 
-                if (MaxPracticePlugin.ActiveShooterSessions.TryGetValue(senderSteam, out var existingCoroutine))
+                if (PlayerProps.StopDrill(MaxPracticePlugin.ActiveShooterSessions, senderSteam))
                 {
-                    var gameMgr = Game.GameManager;
-                    if (gameMgr != null)
-                        gameMgr.StopCoroutine(existingCoroutine);
-                    MaxPracticePlugin.ActiveShooterSessions.Remove(senderSteam);
-                    
-                    if (MaxPracticePlugin.SpawnedPucks.ContainsKey(senderSteam))
-                    {
-                        foreach (var p in MaxPracticePlugin.SpawnedPucks[senderSteam])
-                            if (p != null && p.gameObject != null)
-                                try { UnityEngine.Object.Destroy(p.gameObject); } catch { }
-                        MaxPracticePlugin.SpawnedPucks.Remove(senderSteam);
-                    }
-                    
                     SendPrivate(ui, clientId, GREEN + "Save practice stopped." + EC);
                     return false;
                 }
@@ -1572,12 +1558,11 @@ public static class PracticeCommandPatch
                 }
 
                 bool isRedTeam = PracticeHelpers.GetPlayerTeam(player) == PlayerTeam.Red;
-                // Shoot at the net on whichever sheet the goalie is standing on, not the
-                // arena rink's - the sheets are identical, so it's the same net offset.
-                Vector3 targetGoalPos = RinkSheets.OriginForPlayer(player) +
-                                        (isRedTeam ? new Vector3(0, 0, -40.23f) : new Vector3(0, 0, 40.23f));
+                // The arena rink's net. The drill shoots at the same net on whichever sheet
+                // the goalie is standing on.
+                Vector3 net = isRedTeam ? new Vector3(0, 0, -40.23f) : new Vector3(0, 0, 40.23f);
 
-                var coroutine = gm.StartCoroutine(MaxPracticePlugin.Instance.ShooterRoutine(senderSteam, targetGoalPos));
+                var coroutine = gm.StartCoroutine(MaxPracticePlugin.Instance.ShooterRoutine(senderSteam, net));
                 MaxPracticePlugin.ActiveShooterSessions[senderSteam] = coroutine;
 
                 SendPrivate(ui, clientId, GREEN + $"Save practice started on {(isRedTeam ? "red" : "blue")} net! Pucks will shoot for 2 minutes. Use /saveprac again to stop." + EC);
@@ -1587,13 +1572,8 @@ public static class PracticeCommandPatch
             // /stopsaveprac
             if (cmd == "/stopsaveprac")
             {
-                if (MaxPracticePlugin.ActiveShooterSessions.TryGetValue(senderSteam, out var coroutine))
+                if (PlayerProps.StopDrill(MaxPracticePlugin.ActiveShooterSessions, senderSteam))
                 {
-                    var gameMgr = Game.GameManager;
-                    if (gameMgr != null)
-                        gameMgr.StopCoroutine(coroutine);
-                    MaxPracticePlugin.ActiveShooterSessions.Remove(senderSteam);
-                    MaxPracticePlugin.SpawnedPucks.Remove(senderSteam);
                     SendPrivate(ui, clientId, GREEN + "Save practice stopped." + EC);
                 }
                 else
@@ -1610,21 +1590,8 @@ public static class PracticeCommandPatch
                 {
                     return false;
                 }
-                if (MaxPracticePlugin.ActiveTipPracSessions.TryGetValue(senderSteam, out var existingCoroutine))
+                if (PlayerProps.StopDrill(MaxPracticePlugin.ActiveTipPracSessions, senderSteam))
                 {
-                    var gameMgr = Game.GameManager;
-                    if (gameMgr != null)
-                        gameMgr.StopCoroutine(existingCoroutine);
-                    MaxPracticePlugin.ActiveTipPracSessions.Remove(senderSteam);
-                    
-                    if (MaxPracticePlugin.SpawnedPucks.ContainsKey(senderSteam))
-                    {
-                        foreach (var p in MaxPracticePlugin.SpawnedPucks[senderSteam])
-                            if (p != null && p.gameObject != null)
-                                try { UnityEngine.Object.Destroy(p.gameObject); } catch { }
-                        MaxPracticePlugin.SpawnedPucks.Remove(senderSteam);
-                    }
-                    
                     SendPrivate(ui, clientId, GREEN + "Tip practice stopped." + EC);
                     return false;
                 }
@@ -1637,10 +1604,10 @@ public static class PracticeCommandPatch
                 }
 
                 bool isRedTeam = PracticeHelpers.GetPlayerTeam(player) == PlayerTeam.Red;
-                Vector3 targetGoalPos = RinkSheets.OriginForPlayer(player) +
-                                        (isRedTeam ? new Vector3(0, 0, -40.23f) : new Vector3(0, 0, 40.23f));
+                // The arena rink's net, as in /saveprac.
+                Vector3 net = isRedTeam ? new Vector3(0, 0, -40.23f) : new Vector3(0, 0, 40.23f);
 
-                var coroutine = gm.StartCoroutine(MaxPracticePlugin.Instance.TipPracRoutine(senderSteam, targetGoalPos));
+                var coroutine = gm.StartCoroutine(MaxPracticePlugin.Instance.TipPracRoutine(senderSteam, net));
                 MaxPracticePlugin.ActiveTipPracSessions[senderSteam] = coroutine;
 
                 SendPrivate(ui, clientId, GREEN + $"Tip practice started near {(isRedTeam ? "red" : "blue")} net! Stand near the crease to redirect pucks. Use /tipprac again to stop." + EC);
@@ -1650,13 +1617,8 @@ public static class PracticeCommandPatch
             // /stoptipprac
             if (cmd == "/stoptipprac")
             {
-                if (MaxPracticePlugin.ActiveTipPracSessions.TryGetValue(senderSteam, out var coroutine))
+                if (PlayerProps.StopDrill(MaxPracticePlugin.ActiveTipPracSessions, senderSteam))
                 {
-                    var gameMgr = Game.GameManager;
-                    if (gameMgr != null)
-                        gameMgr.StopCoroutine(coroutine);
-                    MaxPracticePlugin.ActiveTipPracSessions.Remove(senderSteam);
-                    MaxPracticePlugin.SpawnedPucks.Remove(senderSteam);
                     SendPrivate(ui, clientId, GREEN + "Tip practice stopped." + EC);
                 }
                 else

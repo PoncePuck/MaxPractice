@@ -417,11 +417,20 @@ namespace MaxPractice
             // handler the arena's nets run rather than a lookalike: puck eaten after the
             // same delay, replacement dropped at this sheet's centre ice, same phase
             // checks. A separate implementation drifted from the original immediately.
+            //
+            // The mouth nearly always arrives with one: the detector hangs it on the
+            // arena's nets a few seconds into warmup, and those nets are what gets copied.
+            // That copy still says it belongs to the arena, so the origin is set either way.
+            // Left alone, a goal on this sheet drops its replacement puck on the arena's ice
+            // and ignores RinkSheetNetsEatPucks.
             for (int i = 0; i < goalMouths.Count; i++)
             {
                 GameObject mouth = goalMouths[i];
-                if (mouth == null || mouth.GetComponent<WarmupGoalTriggerHandler>() != null) continue;
-                mouth.AddComponent<WarmupGoalTriggerHandler>().SheetOrigin = slot.Origin;
+                if (mouth == null) continue;
+
+                var handler = mouth.GetComponent<WarmupGoalTriggerHandler>();
+                if (handler == null) handler = mouth.AddComponent<WarmupGoalTriggerHandler>();
+                handler.SheetOrigin = slot.Origin;
             }
         }
 

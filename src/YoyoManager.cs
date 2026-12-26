@@ -484,6 +484,10 @@ namespace MaxPractice
             
             if (dist < PracticeConstants.YoyoMinDistanceFromStick)
                 return false;
+
+            // One left on another rink stays there: there is ice in between.
+            if (!RinkSheets.OnSameSheet(puckPos, playerPos))
+                return false;
             
             // Trigger return!
             puckReturning[puck] = true;
@@ -523,7 +527,7 @@ namespace MaxPractice
             Vector3 passVelocity;
             if (Instance != null)
             {
-                Vector3? ballisticVel = Instance.CalculateBallisticVelocityPublic(behindPlayer, stickPos, PracticeConstants.BackpassSpeed, false);
+                Vector3? ballisticVel = Instance.CalculateBallisticVelocityPublic(behindPlayer, stickPos, PracticeConstants.BackpassSpeed);
                 passVelocity = ballisticVel ?? (stickPos - behindPlayer).normalized * PracticeConstants.BackpassSpeed;
             }
             else
@@ -651,6 +655,8 @@ namespace MaxPractice
                 float distFromStick = Vector3.Distance(puckPos, stickPos);
                 if (distFromStick < PracticeConstants.YoyoMinDistanceFromStick)
                     continue; // Puck is too close to stick
+                if (!RinkSheets.OnSameSheet(puckPos, playerPos))
+                    continue; // Left on another rink, with ice in between
 
                 // Body-relative stick motion. Working in PlayerBody-local space removes the
                 // player's own skating/spinning velocity from the signal: a real yank moves
@@ -690,7 +696,7 @@ namespace MaxPractice
         /// <summary>
         /// Launch puck toward player's predicted stick position with ballistic arc
         /// </summary>
-        private void LaunchPuckToPlayer(Puck puck, Player player, ulong steamId, float speed = 25f, bool highArc = false)
+        private void LaunchPuckToPlayer(Puck puck, Player player, ulong steamId, float speed = 25f)
         {
             if (puck?.Rigidbody == null || player?.PlayerBody == null) return;
 
@@ -704,7 +710,7 @@ namespace MaxPractice
             Vector3 targetPos = PredictStickPosition(player, flightDistance, speed);
 
             // Calculate ballistic launch velocity
-            Vector3? launchVel = CalculateBallisticVelocity(startPos, targetPos, speed, highArc);
+            Vector3? launchVel = CalculateBallisticVelocity(startPos, targetPos, speed);
             
             if (launchVel.HasValue)
             {
@@ -748,15 +754,53 @@ namespace MaxPractice
         /// <summary>
         /// Public wrapper for ballistic velocity calculation.
         /// </summary>
-        public Vector3? CalculateBallisticVelocityPublic(Vector3 start, Vector3 target, float speed, bool highArc)
+        public Vector3? CalculateBallisticVelocityPublic(Vector3 start, Vector3 target, float speed)
         {
-            return CalculateBallisticVelocity(start, target, speed, highArc);
+            return CalculateBallisticVelocity(start, target, speed);
         }
         
         /// <summary>
+        /// The velocity that brings a lob down on the target. Close by it goes up at 72 degrees,
+        /// only as hard as it has to. Further off it flattens, down to 50 degrees, to get there at
+        /// the given speed, and past the reach of that it is thrown harder.
+        ///
+        /// A pass that lands early slides the rest of the way. A lob has to come down on the spot,
+        /// and it is in the air long enough for drag to cost it several metres.
+        /// </summary>
+        private static Vector3 CalculateLobVelocity(Puck puck, Vector3 start, Vector3 target, float speed)
+        {
+            float gravity = Mathf.Abs(Physics.gravity.y);
+            float drag = Mathf.Max(puck.Rigidbody.linearDamping, 0.01f); // divided by below
+            Vector3 across = new Vector3(target.x - start.x, 0f, target.z - start.z);
+            float distance = across.magnitude;
+
+            for (float angle = 72f; ; angle -= 2f)
+            {
+                float cos = Mathf.Cos(angle * Mathf.Deg2Rad), sin = Mathf.Sin(angle * Mathf.Deg2Rad);
+
+                // How far the puck has to fall below the line it leaves on to meet the target.
+                float drop = Mathf.Max(distance * sin / cos + start.y - target.y, 0.05f);
+
+                // In t seconds a puck with drag gets as far as it would in "glide" seconds without
+                // it, and falls gravity * (t - glide) / drag. Solved for t by Newton's method.
+                float t = Mathf.Sqrt(2f * drop / gravity), glide = t;
+                for (int i = 0; i < 6; i++)
+                {
+                    glide = (1f - Mathf.Exp(-drag * t)) / drag;
+                    t += (drop * drag / gravity - (t - glide)) / (drag * glide);
+                }
+
+                float needed = distance / (cos * glide);
+                if (needed > speed && angle > 50f) continue;
+
+                return (across.normalized * cos + Vector3.up * sin) * Mathf.Min(needed, puck.MaxSpeed);
+            }
+        }
+
+        /// <summary>
         /// Calculate the initial velocity needed to hit target with gravity (ballistic trajectory)
         /// </summary>
-        private Vector3? CalculateBallisticVelocity(Vector3 start, Vector3 target, float speed, bool highArc)
+        private Vector3? CalculateBallisticVelocity(Vector3 start, Vector3 target, float speed)
         {
             float gravity = Mathf.Abs(Physics.gravity.y);
             
@@ -786,21 +830,13 @@ namespace MaxPractice
             {
                 // No solution at this speed - target too far
                 // Try with higher speed
-                return CalculateBallisticVelocity(start, target, speed * 1.3f, highArc);
+                return CalculateBallisticVelocity(start, target, speed * 1.3f);
             }
             
             float sqrtDisc = Mathf.Sqrt(discriminant);
             
-            // Two solutions: high arc (+) and low arc (-)
-            float tanTheta;
-            if (highArc)
-            {
-                tanTheta = (v2 + sqrtDisc) / gx;
-            }
-            else
-            {
-                tanTheta = (v2 - sqrtDisc) / gx;
-            }
+            // Two solutions: high arc (+) and low arc (-). This is the low one.
+            float tanTheta = (v2 - sqrtDisc) / gx;
             
             float theta = Mathf.Atan(tanTheta);
             
@@ -930,6 +966,10 @@ namespace MaxPractice
             
             Player player = PracticeHelpers.FindPlayerBySteamId(steamId);
             if (player == null) return false;
+
+            // From another rink there is ice in between, so a pass could never arrive.
+            if (player.PlayerBody == null || !RinkSheets.OnSameSheet(settings.PassFromPosition, player.PlayerBody.transform.position))
+                return false;
             
             // Update global cooldown
             MaxPracticePlugin.LastPuckSpawnTime[steamId] = currentTime;
@@ -949,7 +989,7 @@ namespace MaxPractice
             if (pm == null) return false;
             
             // Calculate ballistic velocity
-            Vector3? launchVel = Instance.CalculateBallisticVelocity(startPos, targetPos, settings.Speed, settings.IsLob);
+            Vector3? launchVel = Instance.CalculateBallisticVelocity(startPos, targetPos, settings.Speed);
             
             Vector3 initialVelocity;
             if (launchVel.HasValue)
@@ -966,6 +1006,10 @@ namespace MaxPractice
             
             if (newPuck != null)
             {
+                // Aimed with the puck's own drag, so only once there is a puck.
+                if (settings.IsLob && newPuck.Rigidbody != null)
+                    newPuck.Rigidbody.linearVelocity = CalculateLobVelocity(newPuck, startPos, targetPos, settings.Speed);
+
                 // Gravity is ON by default - let physics handle it
                 RegisterPuckForPlayer(newPuck, player);
                 return true;

@@ -150,8 +150,8 @@ public class WarmupGoalTriggerHandler : MonoBehaviour
     /// release its own claim: it is started on the goal-mouth object, and Unity drops a
     /// coroutine's iterator without running its finally when the owning GameObject is
     /// destroyed. Sheet teardown (RinkSheets.Close) and level reloads both do exactly that
-    /// during the 0.25 s wait, and sheet teardown does not despawn the pucks - so a plain
-    /// set would blacklist that surviving puck from every net for the rest of the process.
+    /// during the 0.25 s wait - so a plain set would blacklist a puck that outlived its net
+    /// from every other net for the rest of the process.
     /// The claim outlives the 0.25 s wait by enough to cover the ricochet it exists to
     /// swallow, and heals itself either way.
     /// </summary>

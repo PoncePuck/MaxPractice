@@ -251,12 +251,14 @@ namespace MaxPractice
         }
 
         /// <summary>
-        /// End a save or tip practice the way running its command a second time does: stop the
-        /// shots and take away the pucks it already fired.
+        /// End a save or tip practice: stop the shots and take away the pucks it already
+        /// fired. Every way of stopping one comes through here: its command a second time,
+        /// /stopsaveprac or /stoptipprac, and right-click on the wheel.
         /// </summary>
-        private static void StopDrill(Dictionary<ulong, UnityEngine.Coroutine> sessions, ulong steam)
+        /// <returns>False if the player had none running.</returns>
+        internal static bool StopDrill(Dictionary<ulong, UnityEngine.Coroutine> sessions, ulong steam)
         {
-            if (!sessions.TryGetValue(steam, out UnityEngine.Coroutine routine)) return;
+            if (!sessions.TryGetValue(steam, out UnityEngine.Coroutine routine)) return false;
 
             var gm = Game.GameManager;
             if (gm != null && routine != null) gm.StopCoroutine(routine);
@@ -271,6 +273,7 @@ namespace MaxPractice
                 }
                 MaxPracticePlugin.SpawnedPucks.Remove(steam);
             }
+            return true;
         }
 
         /// <summary>Everything the player has out: right-click on the middle of the prop wheel.</summary>
@@ -291,6 +294,26 @@ namespace MaxPractice
 
             MaxPracticePlugin.HandleUseCount.Remove(steam);
             MaxPracticePlugin.MinefieldUseCount.Remove(steam);
+        }
+
+        /// <summary>
+        /// Every practice prop on one rink, whoever put it there: the rink is coming down
+        /// (RinkSheets.Close). Each goes as if its owner had taken it away, so the use it cost
+        /// them comes back, and a passer's pass point goes with it.
+        /// </summary>
+        internal static void RemoveAllOnSheet(int sheet)
+        {
+            foreach (KeyValuePair<ulong, List<Puck>> owned in MaxPracticePlugin.HandlePucks)
+            {
+                foreach (Puck puck in owned.Value.ToArray())
+                {
+                    if (puck == null || RinkSheets.SheetIndexAt(puck.transform.position) != sheet) continue;
+
+                    // With ConeVisuals off a cone is a plain puck, and has no kind.
+                    if (!MaxPracticePlugin.PropPucks.TryGetValue(puck, out PropKind kind)) kind = PropKind.Cone;
+                    RemoveOne(owned.Key, puck, kind);
+                }
+            }
         }
 
         // ------------------------------------------------------------------

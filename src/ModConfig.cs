@@ -183,7 +183,7 @@ namespace MaxPractice
         public bool EnableInfiniteStamina = true;
         public bool EnableTapCommands = true;
 
-        // /mininet - a small shooting-practice net that eats the pucks it catches.
+        // /mininet - a small net for shooting practice. Pucks stay where they land.
         public bool EnableMiniNet = true;
 
         // /tp center|red|blue - jump to centre ice or to a net on the rink you're on. Also the
