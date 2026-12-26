@@ -428,9 +428,13 @@ public static class SkipCompTweaks_MovementStartPatch
             SetPrivateField(type, movement, "maxBackwardsSprintSpeed", 5.5f);
             SetPrivateField(type, movement, "maxForwardsSpeed", 4.5f);
             SetPrivateField(type, movement, "maxForwardsSprintSpeed", 5.5f);
-            SetPrivateField(type, movement, "turnMaxSpeed", 180f);
-            SetPrivateField(type, movement, "turnAcceleration", 720f);
-            SetPrivateField(type, movement, "turnBrakeAcceleration", 720f);
+
+            // turnMaxSpeed, turnAcceleration and turnBrakeAcceleration stay as the game has them
+            // (about 1.3, 1.5 and 4.5 on a goalie). They are radians, and this used to set them to
+            // 180 and 720 as if they were degrees. The brain mostly turns the body directly, so it
+            // only showed when something held a turn key: one intermission routine does, and the
+            // goalie spun up past 100 degrees a tick, threw its stick to infinity and took the
+            // physics of anything it touched with it.
             SetPrivateField(type, movement, "turnDrag", 10f);
 
             // The prefix returns false, so Movement.Start never runs for this

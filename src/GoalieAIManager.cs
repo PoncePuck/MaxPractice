@@ -132,8 +132,12 @@ namespace MaxPractice
                     DespawnAll();
             }
 
-            if (!AutoEnabled) return;
             if (isProcessing) return;
+
+            // Whether or not AutoEnabled is on: a /dummy goalie needs looking after just as much.
+            CheckGoalies();
+
+            if (!AutoEnabled) return;
             if (Time.time < nextEvalTime) return;
             nextEvalTime = Time.time + EvalInterval;
 
@@ -194,18 +198,170 @@ namespace MaxPractice
             if (!hasHumanRedGoalie) hasHumanRedGoalie = PracticeHelpers.HasRealGoalieOnTeam(PlayerTeam.Red);
             if (!hasHumanBlueGoalie) hasHumanBlueGoalie = PracticeHelpers.HasRealGoalieOnTeam(PlayerTeam.Blue);
 
-            int humanGoalieCount = (hasHumanRedGoalie ? 1 : 0) + (hasHumanBlueGoalie ? 1 : 0);
             bool isWarmup = phase == GamePhase.Warmup;
 
             // Fill empty goalie slot(s). During warmup, only fill red (matches reference behavior).
-            bool needRedAI = !hasHumanRedGoalie;
-            bool needBlueAI = !hasHumanBlueGoalie && !isWarmup;
+            if (!hasHumanRedGoalie && RedAIGoalie == null) SpawnAIGoalie(PlayerTeam.Red);
+            else if (hasHumanRedGoalie && RedAIGoalie != null) DespawnAIGoalie(PlayerTeam.Red);
 
-            if (needRedAI && RedAIGoalie == null) SpawnAIGoalie(PlayerTeam.Red);
-            else if (!needRedAI && RedAIGoalie != null) DespawnAIGoalie(PlayerTeam.Red);
+            // A blue goalie left over from a game goes when warmup starts, but only one this
+            // method added. It used to remove any blue goalie, so /dummyblue lasted a second, and
+            // with GoalieAIPersistDuringGame on as well the two kept spawning and removing it.
+            if (!hasHumanBlueGoalie && !isWarmup && BlueAIGoalie == null) blueWasAutoFilled = SpawnAIGoalie(PlayerTeam.Blue);
+            else if (BlueAIGoalie != null && (hasHumanBlueGoalie || (isWarmup && blueWasAutoFilled && !ConfigManager.Config.GoalieAIPersistDuringGame)))
+                DespawnAIGoalie(PlayerTeam.Blue);
+        }
 
-            if (needBlueAI && BlueAIGoalie == null) SpawnAIGoalie(PlayerTeam.Blue);
-            else if (!needBlueAI && BlueAIGoalie != null) DespawnAIGoalie(PlayerTeam.Blue);
+        /// <summary>The blue goalie on the ice was put there by EvaluateGoalieNeeds. Cleared by every new spawn.</summary>
+        private static bool blueWasAutoFilled;
+
+        // ----------- Looking after the goalies -----------
+        //
+        // The game respawns players; it never respawns these. Its game mode works through the
+        // roster, and this mod hides its goalies from the roster. So whatever took one out of
+        // action - a fall it could not finish, another mod removing or "killing" the body, physics
+        // throwing it out of the building - was permanent, because the only thing ever checked was
+        // that the Player object still existed.
+        //
+        // This looks at the goalie itself, in every phase one belongs on the ice, and starts it
+        // over with a fresh character when it has been out of action for longer than it should.
+
+        private const float CheckInterval = 0.5f;
+        private const float DownLimit = 9f;        // the game's own fall and recovery takes about 7 s
+        private const float MissingLimit = 1f;
+        private const float BrokenLimit = 0.75f;   // two checks in a row
+        private const float StartLimit = 8f;       // the brain's start-up wait is 1.5 s, 5.5 s at worst
+        private const float RespawnSpacing = 5f;
+
+        private static float nextCheckTime;
+        private static float redFineAt, blueFineAt;          // last time each was seen in working order
+        private static float redRespawnedAt = -99f, blueRespawnedAt = -99f;
+
+        private static bool BelongsOnIce(GamePhase phase)
+        {
+            return phase == GamePhase.Warmup || phase == GamePhase.PreGame || phase == GamePhase.FaceOff ||
+                   phase == GamePhase.Play || phase == GamePhase.BlueScore || phase == GamePhase.RedScore ||
+                   phase == GamePhase.Intermission;
+        }
+
+        private static void CheckGoalies()
+        {
+            if (Time.time < nextCheckTime) return;
+            nextCheckTime = Time.time + CheckInterval;
+
+            var gm = Game.GameManager;
+            bool onDuty = gm != null && BelongsOnIce(gm.Phase);
+
+            CheckGoalie(PlayerTeam.Red, RedAIGoalie, redAIComponent, onDuty, ref redFineAt, ref redRespawnedAt);
+            CheckGoalie(PlayerTeam.Blue, BlueAIGoalie, blueAIComponent, onDuty, ref blueFineAt, ref blueRespawnedAt);
+        }
+
+        private static void CheckGoalie(PlayerTeam team, Player goalie, GoalieAI brain, bool onDuty, ref float fineAt, ref float respawnedAt)
+        {
+            float limit = 0f;
+            string problem = onDuty && goalie != null ? FindProblem(goalie, brain, out limit) : null;
+            if (problem == null) { fineAt = Time.time; return; }
+
+            if (Time.time - fineAt < limit) return;
+            if (Time.time - respawnedAt < RespawnSpacing) return;
+
+            respawnedAt = fineAt = Time.time;
+            Debug.Log($"[MaxPractice] {team} AI goalie {problem}. Putting a fresh one in the crease.");
+            StartOver(team);
+        }
+
+        /// <summary>What is wrong with a goalie right now and how long that is allowed to last, or null.</summary>
+        private static string FindProblem(Player goalie, GoalieAI brain, out float limit)
+        {
+            PlayerBody body = goalie.PlayerBody;
+
+            limit = MissingLimit;
+            if (body == null || !goalie.IsCharacterSpawned) return "lost its body";
+
+            // Written so that NaN fails it: every ordinary comparison with NaN is false.
+            limit = BrokenLimit;
+            Vector3 pos = body.transform.position;
+            bool intact = pos.sqrMagnitude < 1000f * 1000f;
+            if (intact && goalie.Stick != null)
+                intact = (goalie.Stick.transform.position - pos).sqrMagnitude < 15f * 15f;
+            if (!intact) return "was thrown out of the rink";
+
+            limit = MissingLimit;
+            if (brain == null) return "stopped responding";
+
+            limit = DownLimit;
+            if (GoalieAI.IsDown(body)) return "could not get back up";
+            if (body.KeepUpright != null && body.KeepUpright.Balance < 0.99f) return "could not get its balance back";
+
+            limit = StartLimit;
+            if (!brain.IsRunning) return "never got going";
+
+            return null;
+        }
+
+        /// <summary>A new body, stick and brain in the crease for a goalie that is already on the server.</summary>
+        private static void StartOver(PlayerTeam team)
+        {
+            Player goalie = team == PlayerTeam.Red ? RedAIGoalie : BlueAIGoalie;
+            isProcessing = true;
+            try
+            {
+                RestoreState(goalie, team);
+                var (pos, rot) = GetCreasePosition(team);
+                goalie.Server_SpawnCharacter(pos, rot, PlayerRole.Goalie);   // drops the old character first
+                AttachAIComponent(goalie, team);
+            }
+            catch (Exception e)
+            {
+                Debug.LogError($"[MaxPractice] GoalieAIManager: Error respawning {team} AI goalie: {e.Message}");
+            }
+            finally
+            {
+                isProcessing = false;
+            }
+        }
+
+        /// <summary>
+        /// Back to the state an AI goalie joins in, for one that was benched, moved or sent to
+        /// spectate rather than losing its body.
+        ///
+        /// On a public server that is TeamSelect, whatever the spawn asked for, and it stays
+        /// there: it never picks a position. Not Play. The game answers that by spawning the
+        /// player at the position they claimed, finds none, and logs a NullReferenceException.
+        /// </summary>
+        private static void RestoreState(Player goalie, PlayerTeam team)
+        {
+            if (goalie.Phase == PlayerPhase.TeamSelect && goalie.Team == team && goalie.Role == PlayerRole.Goalie) return;
+            goalie.Server_SetGameState(PlayerPhase.TeamSelect, team, PlayerRole.Goalie);
+        }
+
+        /// <summary>
+        /// Have the goalie standing in its crease, ready: moved there if it is in working order,
+        /// started over if it is missing, down or broken.
+        /// </summary>
+        private static void PutInCrease(PlayerTeam team)
+        {
+            bool isRed = team == PlayerTeam.Red;
+            Player goalie = isRed ? RedAIGoalie : BlueAIGoalie;
+            if (goalie == null) return;
+
+            if (goalie.NetworkObject == null || !goalie.NetworkObject.IsSpawned)
+            {
+                UntrackAIGoalie(team);
+                if (isRed) redAIComponent = null; else blueAIComponent = null;
+                return;
+            }
+
+            // A brain still inside its start-up wait is not a reason to start over.
+            GoalieAI brain = isRed ? redAIComponent : blueAIComponent;
+            if (FindProblem(goalie, brain, out float limit) != null && limit != StartLimit)
+            {
+                StartOver(team);
+                return;
+            }
+
+            var (pos, rot) = GetCreasePosition(team);
+            Game.Teleport(goalie.PlayerBody, pos, rot);
         }
 
         /// <summary>
@@ -216,6 +372,7 @@ namespace MaxPractice
         {
             bool isRed = team == PlayerTeam.Red;
             if ((isRed ? RedAIGoalie : BlueAIGoalie) != null) return true;
+            if (!isRed) blueWasAutoFilled = false;
 
             isProcessing = true;
             try
@@ -470,18 +627,25 @@ namespace MaxPractice
                 return;
             }
 
+            // Goalies ready in their creases for every start. A faceoff used to be the only one
+            // that counted, but a shootout goes from intermission straight into play, and a server
+            // that skips the faceoff after a replay left the net empty: the replay had taken the
+            // goalies' bodies, and only a faceoff gave them back.
+            bool freshStart = newPhase == GamePhase.FaceOff
+                           || (newPhase == GamePhase.Play && oldPhase != GamePhase.FaceOff)
+                           || oldPhase == GamePhase.Replay
+                           || oldPhase == GamePhase.Intermission;
+            if (freshStart && BelongsOnIce(newPhase))
+            {
+                PutInCrease(PlayerTeam.Red);
+                PutInCrease(PlayerTeam.Blue);
+            }
+
+            // They drop the routine by themselves once the phase is over.
             if (newPhase == GamePhase.Intermission)
             {
                 if (redAIComponent != null) redAIComponent.TriggerIntermission();
                 if (blueAIComponent != null) blueAIComponent.TriggerIntermission();
-            }
-
-            if (newPhase == GamePhase.FaceOff)
-            {
-                if (redAIComponent != null) redAIComponent.ExitIntermission();
-                if (blueAIComponent != null) blueAIComponent.ExitIntermission();
-                RespawnExistingAICharacters();
-                TeleportAndFreezeExistingAI();
             }
 
             nextEvalTime = 0f; // force immediate re-evaluation
@@ -506,20 +670,6 @@ namespace MaxPractice
 
         // ----------- Phase-change helpers -----------
 
-        private static void TeleportAndFreezeExistingAI()
-        {
-            TeleportOneAIGoalie(MaxPracticePlugin.RedTeamDummy, PlayerTeam.Red);
-            TeleportOneAIGoalie(MaxPracticePlugin.BlueTeamDummy, PlayerTeam.Blue);
-        }
-
-        private static void TeleportOneAIGoalie(Player aiGoalie, PlayerTeam team)
-        {
-            if (aiGoalie == null || !aiGoalie.IsCharacterSpawned) return;
-            if (aiGoalie.PlayerBody == null) return;
-            var (pos, rot) = GetCreasePosition(team);
-            Game.Teleport(aiGoalie.PlayerBody, pos, rot);
-        }
-
         private static void DespawnAICharactersOnly()
         {
             try
@@ -539,56 +689,6 @@ namespace MaxPractice
             {
                 Debug.LogError($"[MaxPractice] GoalieAIManager: DespawnAICharactersOnly error: {e.Message}");
             }
-        }
-
-        private static void RespawnExistingAICharacters()
-        {
-            isProcessing = true;
-            try { RespawnOneAIGoalie(PlayerTeam.Red); }
-            catch (Exception e)
-            {
-                Debug.LogError($"[MaxPractice] GoalieAIManager: Error respawning red AI: {e.Message}");
-                UntrackAIGoalie(PlayerTeam.Red);
-                redAIComponent = null;
-            }
-
-            try { RespawnOneAIGoalie(PlayerTeam.Blue); }
-            catch (Exception e)
-            {
-                Debug.LogError($"[MaxPractice] GoalieAIManager: Error respawning blue AI: {e.Message}");
-                UntrackAIGoalie(PlayerTeam.Blue);
-                blueAIComponent = null;
-            }
-
-            isProcessing = false;
-        }
-
-        private static void RespawnOneAIGoalie(PlayerTeam team)
-        {
-            bool isRed = team == PlayerTeam.Red;
-            Player aiGoalie = isRed ? MaxPracticePlugin.RedTeamDummy : MaxPracticePlugin.BlueTeamDummy;
-            if (aiGoalie == null) return;
-
-            if ((UnityEngine.Object)aiGoalie == null)
-            {
-                UntrackAIGoalie(team);
-                if (isRed) redAIComponent = null; else blueAIComponent = null;
-                return;
-            }
-
-            if (aiGoalie.NetworkObject == null || !aiGoalie.NetworkObject.IsSpawned)
-            {
-                UntrackAIGoalie(team);
-                if (isRed) redAIComponent = null; else blueAIComponent = null;
-                return;
-            }
-
-            if (aiGoalie.IsCharacterSpawned) return;
-
-            aiGoalie.Server_SetGameState(team: team, role: PlayerRole.Goalie, phase: PlayerPhase.Play, delay: 0f);
-            var (pos, rot) = GetCreasePosition(team);
-            aiGoalie.Server_SpawnCharacter(pos, rot, PlayerRole.Goalie);
-            AttachAIComponent(aiGoalie, team);
         }
 
         // ============================================================
