@@ -4,14 +4,16 @@
 // ModelPreview (PropWheelModels builds them). Two things here go on top of that, drawn with
 // Painter2D by a WheelIconElement inside the preview:
 //
-//   * A badge, for what a model cannot say: the record light in the corner of Record Traffic
-//     (lit while recording) and the plus in the middle of New Rink's ice.
+//   * A badge, for what a model cannot say: the record light in the corner of Record Traffic,
+//     lit while recording.
 //   * A whole flat icon, when a slice's model could not be built (the game's prefabs not
 //     found, say). The preview is cleared and the icon drawn in its place.
 //
-// Both are drawn in the colour the stylesheet gives the slot's name, so they change with the
+// Icons are drawn in the colour the stylesheet gives the slot's name, so they change with the
 // name when the slice lights up. Team red and blue stay as they are. Every icon is drawn in a
 // unit square (0..1, y down) fitted to the preview's box.
+//
+// WheelNumber is the third thing that goes on a picture: a rink's number, on centre ice.
 
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -33,9 +35,8 @@ namespace MaxPractice
         TeleportRedNet,
         TeleportBlueNet,
 
-        // Badges, drawn in a corner over a model.
-        RecordBadge,
-        PlusBadge
+        // Drawn in a corner over a model.
+        RecordBadge
     }
 
     /// <summary>Draws one slot's badge over its model preview, or its icon in place of one.</summary>
@@ -76,14 +77,14 @@ namespace MaxPractice
             element.MarkDirtyRepaint();
         }
 
-        /// <summary>Redraw every icon among the wheel's slots: their names' colour may have changed.</summary>
+        /// <summary>Redraw every icon among the wheel's slots: their names' colour may have changed. A badge has its own.</summary>
         internal static void RepaintAll(VisualElement slots)
         {
             if (slots == null) return;
             for (int i = 0; i < slots.childCount; i++)
             {
                 WheelIconElement element = slots[i].Q<WheelIconElement>(ElementName);
-                element?.MarkDirtyRepaint();
+                if (element != null && element._icon != WheelIcon.RecordBadge) element.MarkDirtyRepaint();
             }
         }
 
@@ -92,6 +93,60 @@ namespace MaxPractice
             Color ink = _colorSource != null ? _colorSource.resolvedStyle.color : Color.white;
             if (ink.a <= 0f) ink = Color.white;
             PropWheelIcons.Draw(context.painter2D, contentRect, _icon, _active, ink);
+        }
+    }
+
+    /// <summary>
+    /// A rink's number on its picture, in a disc on centre ice. The rink you are on has a red
+    /// one. New Rink wears a plus the same way.
+    /// </summary>
+    internal static class WheelNumber
+    {
+        private const string ElementName = "MaxPractice WheelNumber";
+
+        // Shares of the picture's width.
+        private const float DiscSize = 0.195f, TextSize = 0.135f;
+
+        private static readonly Color Disc = new Color32(50, 50, 50, 255);
+
+        /// <summary>Put <paramref name="text"/> on the picture at <paramref name="at"/>, 0 to 1 across and down.</summary>
+        internal static void Ensure(VisualElement preview, string text, Vector2 at, bool here)
+        {
+            Label disc = preview.Q<Label>(ElementName);
+            if (disc == null)
+            {
+                disc = new Label { name = ElementName, pickingMode = PickingMode.Ignore };
+                IStyle placed = disc.style;
+                placed.position = Position.Absolute;
+                placed.translate = new Translate(Length.Percent(-50f), Length.Percent(-50f));
+                placed.unityTextAlign = TextAnchor.MiddleCenter;
+                placed.whiteSpace = WhiteSpace.NoWrap;
+                placed.marginLeft = placed.marginRight = placed.marginTop = placed.marginBottom = 0f;
+                placed.paddingLeft = placed.paddingRight = placed.paddingTop = placed.paddingBottom = 0f;
+                preview.Add(disc);
+                if (preview.layout.width > 0f) Fit(preview, preview.layout.width);
+            }
+
+            if (disc.text != text) disc.text = text;
+            disc.style.left = Length.Percent(at.x * 100f);
+            disc.style.top = Length.Percent(at.y * 100f);
+            disc.style.backgroundColor = here ? Glass.Red : Disc;
+            disc.style.color = Glass.Text;
+        }
+
+        /// <summary>The picture is <paramref name="width"/> wide now: size its number to match, if it has one.</summary>
+        internal static void Fit(VisualElement preview, float width)
+        {
+            Label disc = preview.Q<Label>(ElementName);
+            if (disc == null) return;
+
+            float size = Mathf.Round(width * DiscSize);
+            IStyle style = disc.style;
+            style.width = size;
+            style.height = size;
+            style.fontSize = Mathf.Round(width * TextSize);
+            style.borderTopLeftRadius = style.borderTopRightRadius = size * 0.5f;
+            style.borderBottomLeftRadius = style.borderBottomRightRadius = size * 0.5f;
         }
     }
 
@@ -136,7 +191,6 @@ namespace MaxPractice
                 case WheelIcon.TeleportRedNet: Teleport(c, ink, 0.5f, 0.86f, Red); break;
                 case WheelIcon.TeleportBlueNet: Teleport(c, ink, 0.5f, 0.24f, Blue); break;
                 case WheelIcon.RecordBadge: RecordLight(c, 0.78f, 0.22f, active); break;   // inside the round picture
-                case WheelIcon.PlusBadge: PlusBadge(c, 0.5f, 0.5f); break;   // on the ice
             }
         }
 
@@ -185,14 +239,6 @@ namespace MaxPractice
             Circle(c, x, y, 0.11f, Shade);
             Ring(c, x, y, 0.1f, 0.045f, Red);
             Circle(c, x, y, 0.04f, Red);
-        }
-
-        /// <summary>A white plus on a dark disc.</summary>
-        private static void PlusBadge(Canvas c, float x, float y)
-        {
-            Circle(c, x, y, 0.13f, Shade);
-            Line(c, x, y - 0.07f, x, y + 0.07f, 0.045f, Color.white);
-            Line(c, x - 0.07f, y, x + 0.07f, y, 0.045f, Color.white);
         }
 
         /// <summary>Shots flying at a net.</summary>

@@ -1,16 +1,17 @@
-// PropWheelFit.cs - Keeps each slot's picture inside its wedge of the prop wheel.
+// PropWheelFit.cs - Keeps each slot's picture inside its wedge where the game lays the wheel out.
+//
+// That is a wheel with nothing on it but the game's own props: no MaxPractice on the server, or a
+// page a player has moved or hidden every practice slice from. Any other is PropWheelLayout's.
 //
 // The wheel's slot template gives every slot's ModelPreview the same box, sized for a wheel of a
-// few slices. A page of ours can have nine, and at that count the box is wider than its wedge: a
-// model framed in it reaches over the wedge's edges, and a close-up, which fills its box with ice,
-// shows as a rectangle across its neighbours.
+// few slices. With more of them the box is wider than its wedge, and a model framed in it reaches
+// over the wedge's edges.
 //
-// So each slot on our pages has its preview cut down to the biggest circle that fits inside its
-// wedge, around the point the slot centres it on: a square that wide, with fully rounded corners.
-// The preview draws its picture as the element's background, which the corners clip, and frames
-// its model to the box's smaller side, so a model fits the circle whole and a close-up becomes a
-// round window onto the ice. A preview is never made bigger than the template's box, which is
-// about MaxShare of the wheel's radius across.
+// So each preview is cut down to the biggest circle that fits inside its wedge, around the point
+// the slot centres it on: a square that wide, with fully rounded corners. The preview draws its
+// picture as the element's background, which the corners clip, and frames its model to the box's
+// smaller side, so a model fits the circle whole. A preview is never made bigger than the
+// template's box, which is about MaxShare of the wheel's radius across.
 //
 // The circle comes from the wheel's own geometry (RadialMenu: its radius, dead zone, gap and
 // slice count), not from fixed numbers, and is worked out again whenever the slot moves or

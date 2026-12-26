@@ -2,12 +2,11 @@
 //
 // While the wheel is open and has more than one page:
 //
-//   * an arrow sits either side of it. Pointing at one lights it the way a lit slice is lit,
-//     and nothing on the wheel is picked while it is lit, so clicking it, or letting go of
-//     Use over it, never picks a slice. Clicking it steps a page.
-//   * the page's name and a dot for each page sit under it. The name is the slot template's
-//     own Name part inside an element with the slot classes, so the game's stylesheet draws
-//     it like a slice's name (the trick the middle's "Remove All" uses).
+//   * an arrow sits either side of it, on a square pane of the game's glass (Glass). Pointing
+//     at one lights it the colour of a lit slice, and nothing on the wheel is picked while it
+//     is lit, so clicking it, or letting go of Use over it, never picks a slice. Clicking it
+//     steps a page.
+//   * the page's name and a dot for each page sit under it, on a pane of their own.
 //   * the Left and Right arrow keys and the mouse wheel step a page too.
 //
 // Paging wraps round and skips pages with nothing on them. The wheel opens on the page it
@@ -33,13 +32,19 @@ namespace MaxPractice
         /// <summary>One mouse wheel step per this long, however fast the wheel spins.</summary>
         private const float ScrollRepeat = 0.15f;
 
+        private const float PlateWidth = 240f, DotSize = 8f, DotGap = 4f;
+
+        /// <summary>Kept free under the plate, however little screen there is.</summary>
+        private const float PlateMargin = 4f;
+
         private static VisualElement _view;
         private static VisualElement _pager;
         private static PagerArrow _previous;
         private static PagerArrow _next;
-        private static VisualElement _footer;
+        private static VisualElement _plate;
+        private static float _plateTop;
         private static Label _title;
-        private static PageDots _dots;
+        private static VisualElement _dots;
 
         private static bool _shown;
         private static bool _failed;
@@ -177,27 +182,39 @@ namespace MaxPractice
             pager.Add(_previous);
             pager.Add(_next);
 
-            // Under the wheel: the page's name, then the dots.
-            var footer = new VisualElement { pickingMode = PickingMode.Ignore };
-            footer.style.position = Position.Absolute;
-            footer.style.flexDirection = FlexDirection.Column;
-            footer.style.alignItems = Align.Center;
+            // Under the wheel: the page's name, then a dot for each page.
+            var plate = new VisualElement { pickingMode = PickingMode.Ignore };
+            Glass.Make(plate);
+            plate.style.position = Position.Absolute;
+            plate.style.translate = new Translate(Length.Percent(-50f), 0f);
+            plate.style.flexDirection = FlexDirection.Column;
+            plate.style.alignItems = Align.Center;
+            plate.style.minWidth = PlateWidth;   // so it stays put from page to page
+            plate.style.paddingLeft = plate.style.paddingRight = 16f;
+            plate.style.paddingTop = 4f;
+            plate.style.paddingBottom = 10f;
+            plate.RegisterCallback<GeometryChangedEvent>(_ => PlacePlate());
 
-            VisualElement slot = PropWheel.NewSlotShell();
-            var title = new Label { name = PropWheel.NamePart, pickingMode = PickingMode.Ignore };
-            PropWheel.Unplace(title);
-            slot.Add(title);
-            footer.Add(slot);
+            var title = new Label { pickingMode = PickingMode.Ignore };
+            title.style.fontSize = Glass.Body;
+            title.style.color = Glass.Text;
+            title.style.unityTextAlign = TextAnchor.MiddleCenter;
+            title.style.whiteSpace = WhiteSpace.NoWrap;
+            title.style.paddingLeft = title.style.paddingRight = title.style.paddingTop = title.style.paddingBottom = 0f;
+            title.style.marginLeft = title.style.marginRight = title.style.marginTop = title.style.marginBottom = 0f;
+            plate.Add(title);
 
-            var dots = new PageDots();
-            footer.Add(dots);
-            pager.Add(footer);
+            var dots = new VisualElement { pickingMode = PickingMode.Ignore };
+            dots.style.flexDirection = FlexDirection.Row;
+            dots.style.marginTop = 4f;
+            plate.Add(dots);
+            pager.Add(plate);
 
             view.Add(pager);
 
             _view = view;
             _pager = pager;
-            _footer = footer;
+            _plate = plate;
             _title = title;
             _dots = dots;
             _menuRect = new Rect(float.NaN, float.NaN, float.NaN, float.NaN);
@@ -205,7 +222,7 @@ namespace MaxPractice
             return true;
         }
 
-        /// <summary>Put the arrows either side of the wheel and the footer under it. False until it is laid out.</summary>
+        /// <summary>Put the arrows either side of the wheel and the page's name under it. False until it is laid out.</summary>
         private static bool Arrange(RadialMenu menu)
         {
             Rect world = menu.worldBound;
@@ -219,17 +236,24 @@ namespace MaxPractice
 
             float radius = Mathf.Min(m.width, m.height) * 0.5f;
             Vector2 centre = m.center;
-            float size = Mathf.Clamp(radius * 0.26f, 24f, 64f);
-            float gap = radius * 0.08f + 6f;
+            float size = Mathf.Round(Mathf.Clamp(radius * 0.187f, 32f, 56f));
+            float gap = Mathf.Round(radius * 0.1f);
 
             Place(_previous, centre.x - radius - gap - size, centre.y - size * 0.5f, size);
             Place(_next, centre.x + radius + gap, centre.y - size * 0.5f, size);
 
-            _footer.style.left = centre.x - radius;
-            _footer.style.width = radius * 2f;
-            _footer.style.top = centre.y + radius + gap * 0.5f;
-            _dots.style.width = radius * 2f;
+            _plate.style.left = centre.x;
+            _plateTop = centre.y + radius + gap;
+            PlacePlate();
             return true;
+        }
+
+        /// <summary>A little under the wheel. At the biggest UI scale there is no room for that, and it moves up against it.</summary>
+        private static void PlacePlate()
+        {
+            if (_plate == null) return;
+            float lowest = _pager.layout.height - _plate.layout.height - PlateMargin;
+            _plate.style.top = lowest > 0f ? Mathf.Min(_plateTop, lowest) : _plateTop;   // no sizes before the first layout
         }
 
         private static void Place(VisualElement element, float left, float top, float size)
@@ -246,10 +270,6 @@ namespace MaxPractice
             string title = PropWheel.PageTitle(page);
             if (_title.text != title) _title.text = title;
 
-            // The dots and arrows take the name's colour, as the stylesheet resolves it.
-            Color ink = _title.resolvedStyle.color;
-            if (ink.a <= 0f) ink = Color.white;
-
             int count = 0, current = 0;
             for (int i = 0; i < PropWheel.PageCount; i++)
             {
@@ -257,23 +277,41 @@ namespace MaxPractice
                 if (i == page) current = count;
                 count++;
             }
-            _dots.Set(count, current, ink);
+            PaintDots(count, current);
 
-            bool arrows = ArrowsWork();
-            DisplayStyle arrowDisplay = arrows ? DisplayStyle.Flex : DisplayStyle.None;
-            if (_previous.style.display != arrowDisplay) _previous.style.display = arrowDisplay;
-            if (_next.style.display != arrowDisplay) _next.style.display = arrowDisplay;
+            DisplayStyle arrows = ArrowsWork() ? DisplayStyle.Flex : DisplayStyle.None;
+            if (_previous.style.display != arrows) _previous.style.display = arrows;
+            if (_next.style.display != arrows) _next.style.display = arrows;
 
-            PropWheel.MenuColors(menu, out Color fill, out Color lit);
-            Color onLit = Luminance(lit) > 0.6f ? new Color(0.08f, 0.08f, 0.08f, 1f) : Color.white;
-            _previous.SetLook(_pointedArrow < 0, fill, lit, ink, onLit);
-            _next.SetLook(_pointedArrow > 0, fill, lit, ink, onLit);
+            PropWheel.MenuColors(menu, out _, out Color lit);
+            _previous.SetLit(_pointedArrow < 0, lit);
+            _next.SetLit(_pointedArrow > 0, lit);
 
             // A slice's icon follows its name's colour, which changes as it is lit.
             WheelIconElement.RepaintAll(menu.contentContainer);
         }
 
-        private static float Luminance(Color c) => 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+        /// <summary>A dot for each page, the one showing white: the game's own step dots.</summary>
+        private static void PaintDots(int count, int current)
+        {
+            while (_dots.childCount > count) _dots.RemoveAt(_dots.childCount - 1);
+            while (_dots.childCount < count)
+            {
+                var dot = new VisualElement { pickingMode = PickingMode.Ignore };
+                IStyle style = dot.style;
+                style.width = style.height = DotSize;
+                style.marginLeft = _dots.childCount > 0 ? DotGap : 0f;
+                style.borderTopLeftRadius = style.borderTopRightRadius = DotSize * 0.5f;
+                style.borderBottomLeftRadius = style.borderBottomRightRadius = DotSize * 0.5f;
+                _dots.Add(dot);
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                Color wanted = i == current ? Color.white : new Color(1f, 1f, 1f, 0.25f);
+                if (_dots[i].style.backgroundColor != wanted) _dots[i].style.backgroundColor = wanted;
+            }
+        }
 
         private static void Show(bool show)
         {
@@ -293,7 +331,7 @@ namespace MaxPractice
             _pager = null;
             _previous = null;
             _next = null;
-            _footer = null;
+            _plate = null;
             _title = null;
             _dots = null;
             _shown = false;
@@ -304,40 +342,54 @@ namespace MaxPractice
         // Drawing
         // ------------------------------------------------------------------
 
-        /// <summary>A disc in the wheel's slice colour with a chevron on it.</summary>
+        /// <summary>A square pane of glass with a chevron on it.</summary>
         private sealed class PagerArrow : VisualElement
         {
-            private readonly int _direction;
+            private readonly VisualElement _tint;
             private bool _lit;
-            private Color _fill, _litFill, _ink, _litInk;
 
             public PagerArrow(int direction)
             {
-                _direction = direction < 0 ? -1 : 1;
                 name = direction < 0 ? "MaxPractice PreviousPage" : "MaxPractice NextPage";
                 pickingMode = PickingMode.Ignore;
                 style.position = Position.Absolute;
-                generateVisualContent = Draw;
+                _tint = Glass.Make(this, false);
+                Add(new Chevron(direction < 0 ? -1f : 1f));
             }
 
-            /// <summary>The pointer is on it: a disc a little bigger than the one drawn, so it is easy to land on.</summary>
+            /// <summary>The pointer is on it, or close: easy to land on without looking.</summary>
             public bool Hit(Vector2 panelPoint)
             {
                 Rect bound = worldBound;
                 if (float.IsNaN(bound.width) || bound.width <= 0f) return false;
-                float reach = Mathf.Max(bound.width, bound.height) * 0.5f * 1.3f;
-                return (panelPoint - bound.center).sqrMagnitude <= reach * reach;
+                float spare = bound.width * 0.15f;
+                bound.xMin -= spare;
+                bound.xMax += spare;
+                bound.yMin -= spare;
+                bound.yMax += spare;
+                return bound.Contains(panelPoint);
             }
 
-            public void SetLook(bool lit, Color fill, Color litFill, Color ink, Color litInk)
+            public void SetLit(bool lit, Color color)
             {
-                if (lit == _lit && fill == _fill && litFill == _litFill && ink == _ink && litInk == _litInk) return;
+                if (lit == _lit) return;
                 _lit = lit;
-                _fill = fill;
-                _litFill = litFill;
-                _ink = ink;
-                _litInk = litInk;
-                MarkDirtyRepaint();
+                if (lit) _tint.style.backgroundColor = color;
+                else _tint.style.backgroundColor = StyleKeyword.Null;
+            }
+        }
+
+        private sealed class Chevron : VisualElement
+        {
+            private readonly float _direction;
+
+            public Chevron(float direction)
+            {
+                _direction = direction;
+                pickingMode = PickingMode.Ignore;
+                style.position = Position.Absolute;
+                style.left = style.right = style.top = style.bottom = 0f;
+                generateVisualContent = Draw;
             }
 
             private void Draw(MeshGenerationContext context)
@@ -346,72 +398,17 @@ namespace MaxPractice
                 if (float.IsNaN(box.width) || box.width <= 1f || box.height <= 1f) return;
 
                 Vector2 c = box.center;
-                float r = Mathf.Min(box.width, box.height) * 0.5f;
+                float size = Mathf.Min(box.width, box.height);
                 Painter2D painter = context.painter2D;
-
-                painter.fillColor = _lit ? _litFill : _fill;
+                painter.strokeColor = Color.white;
+                painter.lineWidth = size * 0.055f;
+                painter.lineCap = LineCap.Butt;
+                painter.lineJoin = LineJoin.Miter;
                 painter.BeginPath();
-                painter.Arc(c, r, new Angle(0f, AngleUnit.Degree), new Angle(360f, AngleUnit.Degree));
-                painter.ClosePath();
-                painter.Fill();
-
-                float d = _direction;
-                painter.strokeColor = _lit ? _litInk : _ink;
-                painter.lineWidth = r * 0.17f;
-                painter.lineCap = LineCap.Round;
-                painter.lineJoin = LineJoin.Round;
-                painter.BeginPath();
-                painter.MoveTo(c + new Vector2(-d * 0.14f * r, -0.34f * r));
-                painter.LineTo(c + new Vector2(d * 0.2f * r, 0f));
-                painter.LineTo(c + new Vector2(-d * 0.14f * r, 0.34f * r));
+                painter.MoveTo(c + new Vector2(-_direction * 0.075f, -0.145f) * size);
+                painter.LineTo(c + new Vector2(_direction * 0.07f, 0f) * size);
+                painter.LineTo(c + new Vector2(-_direction * 0.075f, 0.145f) * size);
                 painter.Stroke();
-            }
-        }
-
-        /// <summary>A dot for each page, the one showing filled in.</summary>
-        private sealed class PageDots : VisualElement
-        {
-            private const float Spacing = 14f;
-            private const float Radius = 3.5f;
-
-            private int _count;
-            private int _current;
-            private Color _ink;
-
-            public PageDots()
-            {
-                pickingMode = PickingMode.Ignore;
-                style.height = 14f;
-                style.marginTop = 4f;
-                generateVisualContent = Draw;
-            }
-
-            public void Set(int count, int current, Color ink)
-            {
-                if (count == _count && current == _current && ink == _ink) return;
-                _count = count;
-                _current = current;
-                _ink = ink;
-                MarkDirtyRepaint();
-            }
-
-            private void Draw(MeshGenerationContext context)
-            {
-                Rect box = contentRect;
-                if (_count < 2 || float.IsNaN(box.width) || box.width <= 1f) return;
-
-                Painter2D painter = context.painter2D;
-                float start = box.center.x - (_count - 1) * Spacing * 0.5f;
-                for (int i = 0; i < _count; i++)
-                {
-                    bool current = i == _current;
-                    painter.fillColor = new Color(_ink.r, _ink.g, _ink.b, _ink.a * (current ? 1f : 0.35f));
-                    painter.BeginPath();
-                    painter.Arc(new Vector2(start + i * Spacing, box.center.y), current ? Radius + 0.5f : Radius,
-                        new Angle(0f, AngleUnit.Degree), new Angle(360f, AngleUnit.Degree));
-                    painter.ClosePath();
-                    painter.Fill();
-                }
             }
         }
     }
