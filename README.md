@@ -29,6 +29,7 @@ Most commands run during the **Warmup** phase. `/votegoalies` is the exception �
 | `/spawnpuck` (`/s`) | Spawn a puck above your stick. |
 | `/backpass` (`/bp`) | Spawn a puck behind you that passes onto your stick. |
 | `/pass` | Set a pass position with your blade — a puck shooter appears there and feeds you. Run again to fire one. `fast` / `slow` / `lob` modes. |
+| `/pass <speed>` | Set your pass speed to any number from 8 to `MaxPassSpeed` (60 by default); normal is 22, `slow` is 14 and `fast` is 30. Only the speed changes: the pass point stays where it is and no puck is fired. A number outside the range is set to the nearest limit, and the reply says so. |
 | `/unpass` | Clear the saved pass position and remove the shooter. |
 | `/pop` | Pop the last puck you touched upward. |
 | `/cones` | 5 frozen cones in a line for stickhandling. |
@@ -152,6 +153,15 @@ Three tabs:
   chip removes it.
 - **Server** — what this install has enabled, plus the limits and behaviour flags.
 
+**Pass speed** has a `−` / `+` stepper on both of the first two tabs: under the Puck
+spawning tiles on Actions, and on the Pass row on Binds. One click moves it by 1,
+Shift-click by 5. It starts at 22 (normal), is saved with your binds, and is sent to
+the server as `/pass <speed>` a moment after you stop clicking, so a run of clicks is
+one line of chat. A server forgets your speed when you leave, so after a reconnect the
+menu sends it again just before the first pass you fire from a tile, a RUN button or a
+bind. The stepper's top end is your own install's `MaxPassSpeed`; a server with a lower
+cap sets its cap instead and tells you.
+
 Both tabs are built from one catalogue, so anything bindable is also clickable.
 Commands the config has switched off are marked `OFF`, dimmed, and their buttons
 disabled — a disabled command no-ops server-side, so the menu doesn't pretend
@@ -218,7 +228,7 @@ Tap your stick on the ice 3 times to trigger an action — useful when you can't
 
 | Command | Description |
 |---|---|
-| `/tappass` | Tap 3x → pass from your saved pass position. |
+| `/tappass` | Tap 3x → pass from your saved pass position. `fast` / `slow`, or a number for any speed (`/tappass 28`). |
 | `/tapspawn` | Tap 3x → spawn a puck above your stick. |
 | `/tapyoyo` | Tap 3x → yoyo-return the last puck you shot. |
 | `/tapbackpass` | Tap 3x → backpass to yourself. |
@@ -411,6 +421,8 @@ A config file is auto-generated at `<puck-install>/config/maxpractice.json` on f
   "TrafficPerPlayer": 1,
   "SavePracDurationSeconds": 120,
   "MaxPucksBeforeCleanup": 30,
+  "MaxPassSpeed": 60,                  // fastest /pass <speed>, in m/s (slowest is 8).
+                                       // Also holds /pass fast and /tappass fast
 
   // Goalie AI
   "GoalieAIPersistDuringGame": false,  // always-on AI through every phase
