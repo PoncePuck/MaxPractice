@@ -57,6 +57,7 @@ namespace MaxPractice
             public string Command;
             public string Detail;
             public Func<bool> ServerEnabled;   // null = the server can't switch it off
+            public bool HasPassSpeed;          // carries the pass speed stepper
         }
 
         private sealed class CmdGroup
@@ -78,7 +79,7 @@ namespace MaxPractice
                 {
                     new CmdDef { Name = "Spawn puck", Command = "/s", Detail = "Spawn a puck above your stick.", ServerEnabled = () => Cfg.EnableSpawnPuck },
                     new CmdDef { Name = "Backpass", Command = "/backpass", Detail = "Spawn a puck behind you that passes onto your stick.", ServerEnabled = () => Cfg.EnableBackpass },
-                    new CmdDef { Name = "Pass", Command = "/pass", Detail = "Set a pass position with your blade. A puck shooter appears there and feeds you. Run again to fire one.", ServerEnabled = () => Cfg.EnablePass },
+                    new CmdDef { Name = "Pass", Command = "/pass", Detail = "Set a pass position with your blade. A puck shooter appears there and feeds you. Run again to fire one. Passes come at the speed set here.", ServerEnabled = () => Cfg.EnablePass, HasPassSpeed = true },
                     new CmdDef { Name = "Clear pass", Command = "/unpass", Detail = "Forget the pass position and remove the shooter.", ServerEnabled = () => Cfg.EnablePass },
                     new CmdDef { Name = "Pop", Command = "/pop", Detail = "Pop the last puck you touched straight up.", ServerEnabled = () => Cfg.EnablePop },
                 }
@@ -162,7 +163,7 @@ namespace MaxPractice
                 Subtitle = "Tap your stick on the ice three times to fire these. Handy when you can't reach the keyboard.",
                 Items = new[]
                 {
-                    new CmdDef { Name = "Tap to pass", Command = "/tappass", Detail = "Pass from your saved pass position.", ServerEnabled = () => Cfg.EnableTapCommands },
+                    new CmdDef { Name = "Tap to pass", Command = "/tappass", Detail = "Pass from your saved pass position, at your pass speed.", ServerEnabled = () => Cfg.EnableTapCommands },
                     new CmdDef { Name = "Tap to spawn", Command = "/tapspawn", Detail = "Spawn a puck above your stick.", ServerEnabled = () => Cfg.EnableTapCommands },
                     new CmdDef { Name = "Tap to yoyo", Command = "/tapyoyo", Detail = "Yoyo-return the last puck you shot.", ServerEnabled = () => Cfg.EnableTapCommands },
                     new CmdDef { Name = "Tap to backpass", Command = "/tapbackpass", Detail = "Backpass to yourself.", ServerEnabled = () => Cfg.EnableTapCommands },
@@ -277,6 +278,39 @@ namespace MaxPractice
         private static Font _uiFont;
 
         // ------------------------------------------------------------------
+        // Pass speed
+        //
+        // The stepper on the Actions and Binds tabs. The value is this player's own and is
+        // saved with their binds; the server only learns it by being sent "/pass <speed>",
+        // which sets the speed and does nothing else.
+        //
+        // Two things keep the menu and the server telling the same story:
+        //
+        //   A change is sent a moment after the last click rather than on each one, so
+        //   stepping from 22 to 30 is one command and one line of chat, not eight.
+        //
+        //   The server forgets the speed when the player disconnects, and a server joined
+        //   later never heard it. So the menu remembers whether THIS connection has been
+        //   told, and if not, sends the speed just ahead of the first pass command it is
+        //   asked to send. Not while the value is normal: that is what a server starts
+        //   everyone on, so there is nothing to say, and a player who has never touched
+        //   the stepper sends nothing they did not ask for.
+        // ------------------------------------------------------------------
+        private sealed class PassSpeedStepper
+        {
+            public UITK.Label Value;
+            public UITK.Button Minus;
+            public UITK.Button Plus;
+        }
+
+        private readonly List<PassSpeedStepper> _passSteppers = new List<PassSpeedStepper>();
+
+        private const float PassSpeedSendDelay = 0.6f;
+        private bool _passSpeedSendPending;
+        private float _passSpeedSendAt;
+        private bool _passSpeedSynced;
+
+        // ------------------------------------------------------------------
         // Lifecycle
         // ------------------------------------------------------------------
 
@@ -292,6 +326,15 @@ namespace MaxPractice
             // a stuck `true` here would leave the player unable to open chat at all with no
             // panel on screen to explain why.
             MenuOwnsKeyboard = false;
+
+            // A stepper change still waiting out its delay is at least kept on disk. It is
+            // not sent: there may be no session left to send it to, and the next one is told
+            // before its first pass either way.
+            if (_passSpeedSendPending)
+            {
+                _passSpeedSendPending = false;
+                try { MaxPracticeKeybindManager.SaveConfig(); } catch { }
+            }
 
             // No-op when the game owns the cursor (see ShowUI): with MenuOwnsKeyboard
             // cleared, MenuInputBlock stops capturing and the game recomputes on its own.
@@ -336,10 +379,12 @@ namespace MaxPractice
             // The search index points at the elements those rebuilds are about to throw
             // away, so it has to be dropped first. The three builders below refill it.
             ResetSearchIndex();
+            _passSteppers.Clear();
             BuildActionsBody();
             BuildCommandsBody();
             BuildServerBody();
             RefreshBinds();
+            RefreshPassSteppers();
 
             // The query survives between visits (the field keeps its text - CreateUI runs
             // once), so the rebuilt rows have to be put through it again or an open panel
@@ -363,6 +408,9 @@ namespace MaxPractice
         {
             if (_panel == null) return;
             if (_isCapturing) CancelCapture();
+
+            // Closing the menu is as good as the delay running out.
+            FlushPassSpeed();
 
             _backdrop.style.display = UITK.DisplayStyle.None;
             _panel.style.display = UITK.DisplayStyle.None;
@@ -411,6 +459,8 @@ namespace MaxPractice
 
         private void Update()
         {
+            TickPassSpeed();
+
             if (!_isVisible && !_isCapturing)
             {
                 ProcessKeybindInputs();
@@ -719,6 +769,7 @@ namespace MaxPractice
                 grid.style.marginBottom = 8;
                 section.Add(grid);
 
+                CmdDef speedDef = null;
                 foreach (var def in group.Items)
                 {
                     var tile = MakeActionTile(def);
@@ -726,6 +777,19 @@ namespace MaxPractice
                     // Findable by label, by the slash command it runs and by its description,
                     // so "cone", "/cones" and "stickhandling" all reach the same tile.
                     MarkSearchable(tile, section, def.Name, def.Command, def.Detail, group.Title);
+                    if (def.HasPassSpeed) speedDef = def;
+                }
+
+                // The pass speed sits under the tiles of the group Pass is in, on a line of
+                // its own: a tile is one click target, and a stepper inside one would fire
+                // the pass on every nudge.
+                if (speedDef != null)
+                {
+                    var speedLine = MakePassSpeedStepper("Pass speed", IsServerEnabled(speedDef));
+                    speedLine.style.marginLeft = 2;
+                    speedLine.style.marginBottom = 10;
+                    section.Add(speedLine);
+                    MarkSearchable(speedLine, section, "Pass speed", speedDef.Name, speedDef.Command, group.Title);
                 }
 
                 if (!string.IsNullOrEmpty(group.Footnote))
@@ -786,7 +850,7 @@ namespace MaxPractice
             }
             else
             {
-                button.clicked += () => TrySendChat(def.Command);
+                button.clicked += () => SendCommand(def.Command);
                 AddButtonFlash(button, RowBg);
             }
 
@@ -913,6 +977,13 @@ namespace MaxPractice
                 text.Add(detail);
             }
 
+            if (def.HasPassSpeed)
+            {
+                var speedLine = MakePassSpeedStepper("Speed", enabled);
+                speedLine.style.marginTop = 8;
+                text.Add(speedLine);
+            }
+
             var strip = new UITK.VisualElement();
             strip.style.flexDirection = UITK.FlexDirection.Row;
             strip.style.alignItems = UITK.Align.Center;
@@ -935,7 +1006,7 @@ namespace MaxPractice
             row.Add(bind);
 
             var run = MakeRowButton("Run", 74f, ButtonBg);
-            run.clicked += () => TrySendChat(def.Command);
+            run.clicked += () => SendCommand(def.Command);
             run.style.marginLeft = 6;
             if (!enabled) run.SetEnabled(false);
             row.Add(run);
@@ -1028,6 +1099,204 @@ namespace MaxPractice
         }
 
         // ------------------------------------------------------------------
+        // Pass speed stepper
+        // ------------------------------------------------------------------
+
+        private static bool IsServerEnabled(CmdDef def)
+        {
+            try { return def == null || def.ServerEnabled == null || def.ServerEnabled(); }
+            catch { return true; }
+        }
+
+        /// <summary>
+        /// The speed the menu holds, as it would be sent: the saved value inside the range
+        /// this install allows. The top of that range is this machine's own MaxPassSpeed -
+        /// the live server's on a listen server, and only a copy of the default anywhere
+        /// else, since nothing carries a server's config to a client. A server with a lower
+        /// cap answers a higher request by setting its cap and saying so in chat.
+        /// </summary>
+        private static float MenuPassSpeed
+        {
+            get
+            {
+                float stored = MaxPracticeKeybindManager.SanitizePassSpeed(MaxPracticeKeybindManager.Config.passSpeed);
+                return Mathf.Clamp(stored, PracticeConstants.PassSpeedMin, YoyoManager.MaxPassSpeed);
+            }
+        }
+
+        /// <summary>
+        /// "Speed  [-] 25 [+]". Built twice, once per tab; every copy is registered so a click
+        /// on either repaints both.
+        /// </summary>
+        private UITK.VisualElement MakePassSpeedStepper(string caption, bool enabled)
+        {
+            var line = new UITK.VisualElement();
+            line.style.flexDirection = UITK.FlexDirection.Row;
+            line.style.alignItems = UITK.Align.Center;
+            line.style.flexShrink = 0;
+
+            var label = new UITK.Label(caption.ToUpperInvariant());
+            label.style.fontSize = 11;
+            label.style.color = new UITK.StyleColor(enabled ? TextMuted : TextDim);
+            label.style.unityFontStyleAndWeight = FontStyle.Bold;
+            label.style.letterSpacing = 1;
+            label.style.marginRight = 10;
+            ForceUIFont(label);
+            line.Add(label);
+
+            var minus = MakeRowButton("-", 30f, ButtonBg);
+            minus.style.fontSize = 15;
+            minus.clicked += () => NudgePassSpeed(-1);
+            line.Add(minus);
+
+            var value = new UITK.Label(string.Empty);
+            value.style.fontSize = 14;
+            value.style.minWidth = 44;
+            value.style.color = new UITK.StyleColor(enabled ? Accent : TextDim);
+            value.style.unityFontStyleAndWeight = FontStyle.Bold;
+            value.style.unityTextAlign = new UITK.StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+            ForceUIFont(value);
+            line.Add(value);
+
+            var plus = MakeRowButton("+", 30f, ButtonBg);
+            plus.style.fontSize = 15;
+            plus.clicked += () => NudgePassSpeed(+1);
+            line.Add(plus);
+
+            var hint = new UITK.Label(enabled
+                ? "Shift-click moves by 5. Normal is " + YoyoManager.FormatPassSpeed(PracticeConstants.PassSpeedNormal) + "."
+                : "disabled on this server");
+            hint.style.fontSize = 11;
+            hint.style.color = new UITK.StyleColor(TextDim);
+            hint.style.marginLeft = 10;
+            hint.style.flexShrink = 1;
+            hint.style.whiteSpace = UITK.WhiteSpace.Normal;
+            ForceUIFont(hint);
+            line.Add(hint);
+
+            if (!enabled)
+            {
+                // The server has /pass switched off, so there is no speed to set.
+                minus.SetEnabled(false);
+                plus.SetEnabled(false);
+            }
+
+            _passSteppers.Add(new PassSpeedStepper { Value = value, Minus = minus, Plus = plus });
+            return line;
+        }
+
+        /// <summary>Step the speed by one, or by five with Shift held, inside the allowed range.</summary>
+        private void NudgePassSpeed(int direction)
+        {
+            var kb = Keyboard.current;
+            bool shift = kb != null && kb.shiftKey.isPressed;
+            float step = shift ? 5f : 1f;
+
+            float current = MenuPassSpeed;
+            float next = Mathf.Clamp(Mathf.Round(current) + direction * step,
+                PracticeConstants.PassSpeedMin, YoyoManager.MaxPassSpeed);
+            if (Mathf.Approximately(next, current)) return;
+
+            MaxPracticeKeybindManager.Config.passSpeed = next;
+
+            // Saved and sent together once the clicking stops - see FlushPassSpeed.
+            _passSpeedSendPending = true;
+            _passSpeedSendAt = Time.unscaledTime + PassSpeedSendDelay;
+
+            RefreshPassSteppers();
+        }
+
+        private void RefreshPassSteppers()
+        {
+            float speed = MenuPassSpeed;
+            string text = YoyoManager.FormatPassSpeed(speed);
+            bool atMin = speed <= PracticeConstants.PassSpeedMin;
+            bool atMax = speed >= YoyoManager.MaxPassSpeed;
+
+            foreach (var stepper in _passSteppers)
+            {
+                if (stepper == null || stepper.Value == null) continue;
+                stepper.Value.text = text;
+
+                // Dim the end you have run into, without disabling it: a disabled button
+                // under the cursor swallows the click-and-hold feel of stepping back off it.
+                if (stepper.Minus != null && stepper.Minus.enabledSelf)
+                    stepper.Minus.style.color = new UITK.StyleColor(atMin ? TextDim : TextPrimary);
+                if (stepper.Plus != null && stepper.Plus.enabledSelf)
+                    stepper.Plus.style.color = new UITK.StyleColor(atMax ? TextDim : TextPrimary);
+            }
+        }
+
+        /// <summary>True while there is a server on the other end to send a command to.</summary>
+        private static bool InSession()
+        {
+            try
+            {
+                var nm = Unity.Netcode.NetworkManager.Singleton;
+                return nm != null && nm.IsListening && (nm.IsConnectedClient || nm.IsHost);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Every frame: forget "told" once the session is gone, and send a change that has waited out its delay.</summary>
+        private void TickPassSpeed()
+        {
+            if (!InSession()) _passSpeedSynced = false;
+
+            if (_passSpeedSendPending && Time.unscaledTime >= _passSpeedSendAt)
+                FlushPassSpeed();
+        }
+
+        /// <summary>Save a waiting stepper change and, if there is a server, tell it.</summary>
+        private void FlushPassSpeed()
+        {
+            if (!_passSpeedSendPending) return;
+            _passSpeedSendPending = false;
+
+            try { MaxPracticeKeybindManager.SaveConfig(); }
+            catch (Exception e) { Debug.LogWarning("[MaxPractice] Could not save the pass speed: " + e.Message); }
+
+            // With no session the value simply waits; SendCommand sends it ahead of the
+            // first pass once there is one.
+            if (InSession()) SendPassSpeed();
+        }
+
+        private void SendPassSpeed()
+        {
+            TrySendChat("/pass " + YoyoManager.FormatPassSpeed(MenuPassSpeed));
+            _passSpeedSynced = true;
+        }
+
+        private static bool IsPassCommand(string command)
+        {
+            if (string.IsNullOrEmpty(command)) return false;
+            string c = command.Trim();
+            return string.Equals(c, "/pass", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(c, "/tappass", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Send a catalogue command for a tile, a Run button or a keybind.
+        ///
+        /// A pass command is preceded by the menu's speed whenever the server may not have
+        /// it: a stepper change still inside its delay, or a connection that has not been
+        /// told yet. Both lines go out in the same frame over the same ordered channel, so
+        /// the speed is in place before the pass that follows it.
+        /// </summary>
+        private void SendCommand(string command)
+        {
+            if (IsPassCommand(command) && InSession())
+            {
+                if (_passSpeedSendPending)
+                    FlushPassSpeed();
+                else if (!_passSpeedSynced && !Mathf.Approximately(MenuPassSpeed, PracticeConstants.PassSpeedNormal))
+                    SendPassSpeed();
+            }
+
+            TrySendChat(command);
+        }
+
+        // ------------------------------------------------------------------
         // Server tab
         // ------------------------------------------------------------------
 
@@ -1071,6 +1340,7 @@ namespace MaxPractice
             AddRow(limits, MakeValueRow("Traffic per player", cfg.TrafficPerPlayer.ToString()), "Traffic per player");
             AddRow(limits, MakeValueRow("Save practice length", cfg.SavePracDurationSeconds + "s"), "Save practice length");
             AddRow(limits, MakeValueRow("Puck cleanup threshold", cfg.MaxPucksBeforeCleanup.ToString()), "Puck cleanup threshold");
+            AddRow(limits, MakeValueRow("Max pass speed", YoyoManager.FormatPassSpeed(YoyoManager.MaxPassSpeed)), "Max pass speed");
             AddRow(limits, MakeValueRow("Clear-command cooldown",
                 cfg.ClearCommandCooldownSeconds <= 0f ? "off" : cfg.ClearCommandCooldownSeconds + "s"), "Clear-command cooldown");
 
@@ -1926,7 +2196,7 @@ namespace MaxPractice
                     if (!modPressed) continue;
                 }
 
-                TrySendChat(kvp.Value);
+                SendCommand(kvp.Value);
             }
         }
 
