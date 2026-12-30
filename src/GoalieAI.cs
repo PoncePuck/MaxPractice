@@ -1,9 +1,9 @@
 ﻿// GoalieAI.cs - Per-AI-goalie MonoBehaviour that drives PlayerInput each FixedUpdate.
-// Adapted from ToastersRinkSuite reference for Puck B323 + MaxPractice. Behavior matches the
-// reference 1:1 (butterfly/standing decision tree, sad reaction, idle/intermission fidgets,
-// dash overshoot braking, look-RPC replication), except that this goalie also reads where a
-// shot is going (ReadShot). The reference's global log filter has been removed — exceptions
-// are wrapped in try/catch at the source instead of being hidden.
+// Adapted from ToastersRinkSuite reference for Puck B323 + MaxPractice. What he does around the
+// play still matches the reference (sad reaction, celebrations, idle/intermission fidgets,
+// look-RPC replication). How he plays the puck is our own: where he stands, when he goes down,
+// his dashes and his skating, see "Playing the puck". The reference's global log filter has been
+// removed — exceptions are wrapped in try/catch at the source instead of being hidden.
 
 using System;
 using System.Collections;
@@ -40,13 +40,10 @@ namespace MaxPractice
         private float _lastThrottleTime = -1f;
         private float aggressionRange = 20f;
         private int _physicsResetCounter = 0;
-        private float butterflyDistance = 8.0f;
         private float pokeDistance = 3.5f;
         private float minPuckSpeed = 2f;
-        private float jumpHeight = 1.2f;
         private float lastPokeTime = 0f;
         private float pokeCooldown = 0.3f;
-        private float goalWidth = 1.5f;
 
         private Puck trackedPuck = null;
         private Vector3 lastPuckPos;
@@ -72,6 +69,18 @@ namespace MaxPractice
         private float stuckBehindNetTimer = 0f;
         private const float STUCK_BEHIND_NET_TP_DELAY = 1.5f;
 
+        // Knocked or dragged out of his crease: further out than he ever comes to play a puck, well
+        // wide of his posts, or beside the net, with a post between him and his spot. From then on
+        // he is on his way home until he is back in it, whatever the puck does. Down in the
+        // butterfly he only moves sideways, so a puck kept near him used to hold him wherever a hit
+        // had left him. If something keeps him from getting home, he is put there.
+        private const float OutDepth = 3.2f, OutSide = 3f;
+        private const float HomeDepth = 2f, HomeSide = 1.5f;
+        private const float PostClear = 0.5f;       // this far out he gets past the post
+        private const float GetHomeLimit = 4f;
+        private bool goingHome = false;
+        private float goingHomeSince = 0f;
+
         private bool isRedTeam;
         private Vector3 goalPos;
         private bool isInitialized = false;
@@ -96,8 +105,6 @@ namespace MaxPractice
         {
             return body.HasSlipped || body.HasFallen || !body.IsUpright;
         }
-
-        private bool resetScheduled = false;
 
         private float idleTimer = 0f;
         private const float IDLE_DELAY = 3.5f;
@@ -259,7 +266,7 @@ namespace MaxPractice
             try
             {
                 if (rb == null || body == null) return;
-                rb.linearDamping = 4.0f;
+                rb.linearDamping = _damping;
                 rb.angularDamping = 0.5f;
 
                 Collider[] colliders = ResolvePhysicsColliders();
@@ -348,7 +355,14 @@ namespace MaxPractice
         private void FixedUpdate()
         {
             if (!aiEnabled) return;
+            bool thought = Think();
+            PullLegIn(thought);
+            if (gliding) Brake();
+        }
 
+        /// <summary>Decides what to press. True on the ticks it did: about 30 a second.</summary>
+        private bool Think()
+        {
             // Counted in PHYSICS ticks, like _physicsResetCounter below. This was
             // `Time.frameCount % 100 == 0`, which is wrong in both directions inside a
             // FixedUpdate: frameCount is the RENDER frame and does not advance between the
@@ -367,9 +381,9 @@ namespace MaxPractice
             {
                 // Destroyed rather than switched off: a missing brain is something
                 // GoalieAIManager can see and replace, an idle one is not.
-                if (controlledPlayer == null || body == null || rb == null || playerInput == null) { Destroy(this); return; }
-                if (!GoalieAIManager.IsAIGoalie(controlledPlayer)) { Destroy(this); return; }
-                if (!controlledPlayer.IsSpawned) return;
+                if (controlledPlayer == null || body == null || rb == null || playerInput == null) { Destroy(this); return false; }
+                if (!GoalieAIManager.IsAIGoalie(controlledPlayer)) { Destroy(this); return false; }
+                if (!controlledPlayer.IsSpawned) return false;
 
                 _physicsResetCounter++;
                 if (_physicsResetCounter >= 25)
@@ -387,18 +401,18 @@ namespace MaxPractice
                         playerInput.DashRightInput == null ||
                         playerInput.StickRaycastOriginAngleInput == null)
                     {
-                        return;
+                        return false;
                     }
                 }
-                catch { return; }
+                catch { return false; }
 
-                if (body.transform == null) return;
+                if (body.transform == null) return false;
             }
-            catch { return; }
+            catch { return false; }
 
             try
             {
-                if (Time.time < nextUpdateTime) return;
+                if (Time.time < nextUpdateTime) return false;
 
                 // Measure what ACTUALLY elapsed rather than assuming updateInterval. The
                 // throttle only fires on fixed-step boundaries, so the real gap is 0.04 s at
@@ -406,6 +420,8 @@ namespace MaxPractice
                 _throttleDelta = _lastThrottleTime < 0f ? updateInterval : Time.time - _lastThrottleTime;
                 _lastThrottleTime = Time.time;
                 nextUpdateTime = Time.time + updateInterval;
+                gliding = false;             // whoever dashes or skates below asks for it again
+                SetDamping(NormalDamping);
 
                 DropRoutinesOutsideTheirPhase();
 
@@ -413,11 +429,11 @@ namespace MaxPractice
                 // UpdateSadState fully owns inputs during sad (slide, stick, look, move).
                 // Don't ResetInputs() here or the butterfly-crouch SlideInput=true gets toggled
                 // off every frame, causing visible stick/posture jitter.
-                if (isSad) return;
+                if (isSad) return true;
 
                 // Celebration when own team scores — also owns its inputs end-to-end.
                 UpdateCelebrateState();
-                if (isCelebrating) return;
+                if (isCelebrating) return true;
 
                 // Down: hands off until the game has it standing again. See IsDown.
                 // GoalieAIManager steps in if that never happens.
@@ -428,14 +444,15 @@ namespace MaxPractice
                     ResetInputs();
                     ResetStickToCenter();
                     playerInput.StopInput.ServerValue = false;
-                    return;
+                    goingHomeSince = Time.time;   // GetHomeLimit is for skating, not for getting up
+                    return true;
                 }
 
                 if (isIntermission)
                 {
                     try { Game.RefillStamina(body); } catch { }
                     UpdateIntermission();
-                    return;
+                    return true;
                 }
 
                 Vector3 currentPos;
@@ -449,7 +466,7 @@ namespace MaxPractice
                     // write is asking the netcode layer to re-establish that nothing moved.
                     Game.RefillStamina(body);
                 }
-                catch { return; }
+                catch { return true; }
 
                 // Hard clamp to the front of the net. Everything below this only nudges inputs
                 // and leans on timers to notice the goalie is out of position, so a shove — or
@@ -459,9 +476,14 @@ namespace MaxPractice
                 ClampInFrontOfGoal(ref currentPos);
 
                 bool behindGoalLine = isRedTeam ? (currentPos.z < goalPos.z - 0.5f) : (currentPos.z > goalPos.z + 0.5f);
-                bool tooFarFromCrease = Vector3.Distance(currentPos, goalPos) > 5f;
-                bool tooFarLateral = Mathf.Abs(currentPos.x - goalPos.x) > 4f;
-                bool goalieOutOfPosition = behindGoalLine || tooFarFromCrease || tooFarLateral;
+                float depthOut = (currentPos.z - goalPos.z) * (isRedTeam ? 1f : -1f);
+                float sideOut = Mathf.Abs(currentPos.x - goalPos.x);
+                if (!goingHome && (depthOut > OutDepth || sideOut > OutSide || (sideOut > HomeSide && depthOut < PostClear)))
+                {
+                    goingHome = true;
+                    goingHomeSince = Time.time;
+                }
+                else if (depthOut < HomeDepth && sideOut < HomeSide) goingHome = false;
 
                 if (behindGoalLine)
                 {
@@ -470,7 +492,7 @@ namespace MaxPractice
                     {
                         stuckBehindNetTimer = 0f;
                         TeleportToCrease();
-                        return;
+                        return true;
                     }
                 }
                 else
@@ -481,15 +503,21 @@ namespace MaxPractice
                 if (Vector3.Distance(currentPos, goalPos) > 10f)
                 {
                     TeleportToCrease();
-                    return;
+                    return true;
                 }
 
-                if (goalieOutOfPosition)
+                if (goingHome && Time.time - goingHomeSince > GetHomeLimit)
                 {
-                    try { playerInput.StopInput.ServerValue = true; } catch { }
+                    goingHome = false;
+                    TeleportToCrease();
+                    return true;
+                }
+
+                if (behindGoalLine || goingHome)
+                {
                     ResetInputs();
-                    ReturnToCenter(currentPos, goalPos, isRedTeam);
-                    return;
+                    SkateHome(currentPos);
+                    return true;
                 }
                 else
                 {
@@ -503,23 +531,9 @@ namespace MaxPractice
                     noPuckReturnTimer += _throttleDelta;
                     trackedPuck = null;
 
-                    if (noPuckReturnTimer > NO_PUCK_RETURN_DELAY)
-                    {
-                        ResetInputs();
-                        float xBias = 0f;
-                        if (TryLookAtPuckBehindNet(out Vector3 behindPos))
-                        {
-                            // Watching the puck behind the net — skip idle fidgeting and cheat that side.
-                            xBias = ComputeBehindNetCheat(behindPos);
-                        }
-                        else
-                        {
-                            UpdateIdle();
-                            if (!isIdling) ResetStickToCenter();
-                        }
-                        ReturnToCenter(currentPos, goalPos, isRedTeam, xBias);
-                    }
-                    return;
+                    // None in front of the net. One behind it needs watching right away.
+                    if (noPuckReturnTimer > NO_PUCK_RETURN_DELAY || GetClosestPuckBehindNet(goalPos) != null) Wait(currentPos);
+                    return true;
                 }
 
                 noPuckReturnTimer = 0f;
@@ -543,7 +557,7 @@ namespace MaxPractice
                         ResetInputs();
                         ResetStickToCenter();
                         ReturnToCenter(currentPos, goalPos, isRedTeam);
-                        return;
+                        return true;
                     }
                     puckPos = puck.transform.position;
                     // Real elapsed: lastPuckPos was sampled one THROTTLED tick ago (0.04 s
@@ -556,7 +570,7 @@ namespace MaxPractice
                     ResetInputs();
                     ResetStickToCenter();
                     ReturnToCenter(currentPos, goalPos, isRedTeam);
-                    return;
+                    return true;
                 }
 
                 float puckSpeed = puckVelocity.magnitude;
@@ -571,53 +585,30 @@ namespace MaxPractice
                 // measured against the midpoint of the two goal lines.
                 float centreIceZ = GoalGeometry.CentreIceZ;
                 bool puckInZone = isRedTeam ? (puckPos.z < centreIceZ) : (puckPos.z > centreIceZ);
-                bool puckInCrease = !puckBehindGoalLine && distToGoal < 3f;
 
                 if (puckBehindGoalLine)
                 {
                     ResetInputs();
-                    ReturnToCenter(currentPos, goalPos, isRedTeam, ComputeBehindNetCheat(puckPos));
-                    // Turn the head to watch the puck behind the net (body stays facing forward).
+                    GuardPost(puckPos, currentPos);
                     LookAtPuckBehindNet(puckPos, currentPos);
-                    return;
+                    return true;
                 }
 
                 if (!puckInZone || distToGoal >= effectiveAggressionRange)
                 {
                     slowPuckTimer = 0f;
-                    ResetInputs();
-                    float xBias = 0f;
-                    if (TryLookAtPuckBehindNet(out Vector3 behindPos))
-                    {
-                        xBias = ComputeBehindNetCheat(behindPos);
-                    }
-                    else
-                    {
-                        UpdateIdle();
-                        if (!isIdling) ResetStickToCenter();
-                    }
-                    ReturnToCenter(currentPos, goalPos, isRedTeam, xBias);
-                    return;
+                    Wait(currentPos);
+                    return true;
                 }
 
-                if (puckSpeed < minPuckSpeed && distToPuck > 3f)
+                // A puck lying around is no threat, one that somebody is standing still with is.
+                if (puckSpeed < minPuckSpeed && distToPuck > 3f && !IsCarried(puckPos, puckVelocity))
                 {
                     slowPuckTimer += _throttleDelta;
                     if (slowPuckTimer >= SLOW_PUCK_IGNORE_DELAY)
                     {
-                        ResetInputs();
-                        float xBias = 0f;
-                        if (TryLookAtPuckBehindNet(out Vector3 behindPos))
-                        {
-                            xBias = ComputeBehindNetCheat(behindPos);
-                        }
-                        else
-                        {
-                            UpdateIdle();
-                            if (!isIdling) ResetStickToCenter();
-                        }
-                        ReturnToCenter(currentPos, goalPos, isRedTeam, xBias);
-                        return;
+                        Wait(currentPos);
+                        return true;
                     }
                 }
                 else
@@ -625,295 +616,13 @@ namespace MaxPractice
                     slowPuckTimer = 0f;
                 }
 
-                if (puckInZone && distToGoal < effectiveAggressionRange)
-                {
-                    ExitIdle();
-                    StopLookingAtPuckBehind(); // active threat in front — eyes forward
-                    Vector3 interceptPos;
-                    bool isShot = ReadShot(puck, puckPos, currentPos, out Vector3 passesAt, out float passesIn);
-
-                    if (distToPuck < 0.45f)
-                    {
-                        Vector3 forward = body.transform.forward;
-                        interceptPos = currentPos + forward * 0.15f;
-                        interceptPos.y = currentPos.y;
-                    }
-                    else
-                    {
-                        Vector3 goalCenter = new Vector3(goalPos.x, 0f, goalPos.z);
-                        Vector3 puckToGoal = goalCenter - puckPos;
-                        puckToGoal.y = 0;
-                        float puckToGoalDist = puckToGoal.magnitude;
-                        if (puckToGoalDist < 0.1f) puckToGoalDist = 0.1f;
-
-                        float comeOutDistance = Mathf.Clamp(2.5f - (distToGoal * 0.1f), 1.0f, 2.5f);
-                        float ratio = Mathf.Clamp01(comeOutDistance / puckToGoalDist);
-                        Vector3 interceptOnLine = Vector3.Lerp(goalCenter, puckPos, ratio);
-                        float comeOutZ = isRedTeam ? (goalPos.z + comeOutDistance) : (goalPos.z - comeOutDistance);
-                        interceptPos = new Vector3(interceptOnLine.x, 0, comeOutZ);
-
-                        // The line above is the ANGLE: it stands him between the puck and the
-                        // middle of the net. That is right for a puck somebody is carrying and
-                        // wrong for a shot, which passes him well off that line when it is aimed
-                        // near a post - and the angle only catches up once the puck is level
-                        // with him. So as a shot gets near, he moves onto its path.
-                        if (isShot) interceptPos.x = Mathf.Lerp(interceptPos.x, passesAt.x, Mathf.Clamp01(ShotTrustFrom - passesIn));
-                    }
-
-                    interceptPos.x = Mathf.Clamp(interceptPos.x, goalPos.x - goalWidth, goalPos.x + goalWidth);
-
-                    float minZ, maxZ;
-                    if (isRedTeam) { minZ = goalPos.z; maxZ = goalPos.z + 3f; }
-                    else { minZ = goalPos.z - 3f; maxZ = goalPos.z; }
-                    interceptPos.z = Mathf.Clamp(interceptPos.z, minZ, maxZ);
-
-                    Vector3 toIntercept = interceptPos - currentPos;
-                    toIntercept.y = 0;
-
-                    if (distToPuck < butterflyDistance)
-                    {
-                        float lateralX = toIntercept.x;
-                        float lateralVelocity = 0f;
-                        try { lateralVelocity = rb.linearVelocity.x; } catch { }
-
-                        bool isOvershooting = Mathf.Abs(lateralX) < 1.0f &&
-                                              ((lateralX > 0 && lateralVelocity > 3f) ||
-                                               (lateralX < 0 && lateralVelocity < -3f));
-
-                        if (isOvershooting) isBrakingOvershoot = true;
-                        if (isBrakingOvershoot && Mathf.Abs(lateralVelocity) < 0.5f) isBrakingOvershoot = false;
-
-                        bool isPostDashStand = (Time.time - lastDashTime) < postDashStandDuration;
-                        bool isSliding = false;
-                        try { isSliding = body.IsSliding; } catch { }
-
-                        // Down, his pads cover the ice for almost a metre to either side - but
-                        // for half a second after a dash the leg he pushed off with is still
-                        // out, and there is a hole right beside him. So a low shot that is
-                        // coming into them anyway is left to come.
-                        bool intoPads = isShot && passesIn < DashLegOut && passesAt.y < PadHeight &&
-                                        Mathf.Abs(passesAt.x - currentPos.x) < PadReach;
-                        bool needsCrabDash = Mathf.Abs(lateralX) > 0.3f && !intoPads;
-
-                        if (!resetScheduled && distToPuck < 2.0f)
-                        {
-                            resetScheduled = true;
-                            StartCoroutine(ResetAfterSave());
-                        }
-
-                        try { playerInput.StopInput.ServerValue = false; } catch { }
-
-                        if (isBrakingOvershoot)
-                        {
-                            try { playerInput.SlideInput.ServerValue = true; } catch { }
-                            try { playerInput.StopInput.ServerValue = true; } catch { }
-                        }
-                        else if (needsCrabDash)
-                        {
-                            if (isPostDashStand)
-                            {
-                                try { playerInput.SlideInput.ServerValue = false; } catch { }
-                                try { playerInput.StopInput.ServerValue = true; } catch { }
-                            }
-                            else
-                            {
-                                try { playerInput.SlideInput.ServerValue = true; } catch { return; }
-                                try { playerInput.StopInput.ServerValue = false; } catch { }
-
-                                if (isSliding && Time.time - lastDashTime > dashCooldown)
-                                {
-                                    try
-                                    {
-                                        bool dashRight = isRedTeam ? (lateralX > 0) : (lateralX < 0);
-                                        if (dashRight) Game.DashRight(body); else Game.DashLeft(body);
-                                        lastDashTime = Time.time;
-                                    }
-                                    catch { }
-                                }
-                            }
-                        }
-                        else
-                        {
-                            try { playerInput.SlideInput.ServerValue = true; } catch { }
-                            if (Mathf.Abs(lateralVelocity) > 0.5f)
-                                try { playerInput.StopInput.ServerValue = true; } catch { }
-                        }
-                    }
-                    else
-                    {
-                        // Standing mode
-                        float lateralX = toIntercept.x;
-                        float lateralVelocity = 0f;
-                        try { lateralVelocity = rb.linearVelocity.x; } catch { }
-
-                        try
-                        {
-                            playerInput.LateralLeftInput.ServerValue = false;
-                            playerInput.LateralRightInput.ServerValue = false;
-                        }
-                        catch { return; }
-
-                        bool isOvershooting = Mathf.Abs(lateralX) < 1.5f &&
-                                              ((lateralX > 0 && lateralVelocity > 3f) ||
-                                               (lateralX < 0 && lateralVelocity < -3f));
-
-                        if (isOvershooting) isBrakingOvershoot = true;
-                        if (isBrakingOvershoot && Mathf.Abs(lateralVelocity) < 0.5f) isBrakingOvershoot = false;
-
-                        bool isPostDashStand = (Time.time - lastDashTime) < postDashStandDuration;
-                        bool needsCrabDash = Mathf.Abs(lateralX) > 1.0f;
-                        bool isSliding = false;
-                        try { isSliding = body.IsSliding; } catch { }
-
-                        try { playerInput.StopInput.ServerValue = false; } catch { }
-
-                        if (isBrakingOvershoot)
-                        {
-                            try { playerInput.SlideInput.ServerValue = false; } catch { }
-                            try { playerInput.StopInput.ServerValue = true; } catch { }
-                        }
-                        else if (needsCrabDash)
-                        {
-                            if (isPostDashStand)
-                            {
-                                try { playerInput.SlideInput.ServerValue = false; } catch { }
-                                try { playerInput.StopInput.ServerValue = true; } catch { }
-                            }
-                            else
-                            {
-                                try { playerInput.SlideInput.ServerValue = true; } catch { return; }
-                                try { playerInput.StopInput.ServerValue = false; } catch { }
-
-                                if (isSliding && Time.time - lastDashTime > dashCooldown)
-                                {
-                                    try
-                                    {
-                                        bool dashRight = isRedTeam ? (lateralX > 0) : (lateralX < 0);
-                                        if (dashRight) Game.DashRight(body); else Game.DashLeft(body);
-                                        lastDashTime = Time.time;
-                                    }
-                                    catch { }
-                                }
-                            }
-                        }
-                        else if (isPostDashStand)
-                        {
-                            try { playerInput.SlideInput.ServerValue = false; } catch { }
-                            try { playerInput.StopInput.ServerValue = true; } catch { }
-                        }
-                        else
-                        {
-                            try { playerInput.SlideInput.ServerValue = false; } catch { }
-                            if (Mathf.Abs(lateralVelocity) > 0.5f)
-                                try { playerInput.StopInput.ServerValue = true; } catch { }
-                        }
-
-                        bool currentlySliding = false;
-                        try { currentlySliding = body.IsSliding; } catch { }
-
-                        if (!currentlySliding && Mathf.Abs(toIntercept.z) > 0.1f)
-                        {
-                            try
-                            {
-                                if (toIntercept.z > 0.1f)
-                                    playerInput.MoveInput.ServerValue = isRedTeam ? new Vector2(0f, 1f) : new Vector2(0f, -1f);
-                                else if (toIntercept.z < -0.1f)
-                                    playerInput.MoveInput.ServerValue = isRedTeam ? new Vector2(0f, -1f) : new Vector2(0f, 1f);
-                            }
-                            catch { return; }
-                        }
-                        else if (!currentlySliding)
-                        {
-                            try { playerInput.MoveInput.ServerValue = Vector2.zero; } catch { }
-                        }
-                    }
-
-                    if (isSweeping)
-                        UpdateStickSweep(puckPos, currentPos);
-                    else
-                        UpdateStickToTrackPuck(puckPos, currentPos);
-
-                    float effectivePokeDistance = pokeDistance + (puckSpeed * 0.1f);
-                    if (distToPuck < effectivePokeDistance && Time.time - lastPokeTime > pokeCooldown)
-                    {
-                        if (IsPuckDangerous(puckPos))
-                        {
-                            // Opposing player is right on the puck — sweep it away from danger.
-                            TryPoke(puckPos, currentPos);
-                            lastPokeTime = Time.time;
-                        }
-                        else if (distToPuck < 1.5f && puckSpeed < 4f)
-                        {
-                            // Safe AND puck is essentially under control — outlet pass to a teammate.
-                            TryPassPuck(puckPos, currentPos);
-                            lastPokeTime = Time.time;
-                        }
-                        // Otherwise: don't sweep. Let UpdateStickToTrackPuck keep the stick
-                        // pointed at the incoming puck so the goalie intercepts on contact
-                        // instead of flailing at every long shot.
-                    }
-
-                    if (puckPos.y > jumpHeight && distToPuck < 6f && puckHeadingToGoal &&
-                        Time.time - lastJumpTime > jumpCooldown)
-                    {
-                        try
-                        {
-                            playerInput.SlideInput.ServerValue = false;
-                            bool isSliding = false;
-                            try { isSliding = body.IsSliding; } catch { }
-                            if (!isSliding)
-                            {
-                                playerInput.JumpInput.ServerValue += 1;
-                                lastJumpTime = Time.time;
-                            }
-                        }
-                        catch { }
-                    }
-
-                    // Face toward puck (in-crease) or angle toward puck from the goal line.
-                    try
-                    {
-                        Vector3 toPuck = puckPos - currentPos;
-                        toPuck.y = 0;
-
-                        if (puckInCrease && toPuck.sqrMagnitude > 0.01f)
-                        {
-                            Quaternion targetRot = Quaternion.LookRotation(toPuck);
-                            body.transform.rotation = Quaternion.Slerp(body.transform.rotation, targetRot, 0.08f);
-                        }
-                        else if (toPuck.sqrMagnitude > 0.01f)
-                        {
-                            Vector3 forwardDir = isRedTeam ? Vector3.forward : Vector3.back;
-                            Vector3 toPuckFromGoal = puckPos - goalPos;
-                            toPuckFromGoal.y = 0;
-                            float angleTowardPuck = Vector3.SignedAngle(forwardDir, toPuckFromGoal.normalized, Vector3.up);
-                            angleTowardPuck = Mathf.Clamp(angleTowardPuck, -45f, 45f);
-                            Quaternion targetRot = Quaternion.Euler(0, isRedTeam ? angleTowardPuck : (180f + angleTowardPuck), 0);
-                            body.transform.rotation = Quaternion.Slerp(body.transform.rotation, targetRot, 0.05f);
-                        }
-                    }
-                    catch { }
-                }
-                else
-                {
-                    ResetInputs();
-                    float xBias = 0f;
-                    if (TryLookAtPuckBehindNet(out Vector3 behindPos))
-                    {
-                        xBias = ComputeBehindNetCheat(behindPos);
-                    }
-                    else
-                    {
-                        UpdateIdle();
-                        if (!isIdling) ResetStickToCenter();
-                    }
-                    ReturnToCenter(currentPos, goalPos, isRedTeam, xBias);
-                }
+                Defend(puck, puckPos, currentPos, puckSpeed, distToPuck);
             }
             catch
             {
                 // Swallow per-tick exceptions; we want the AI to recover rather than spam logs.
             }
+            return true;
         }
 
         /// <summary>
@@ -974,7 +683,9 @@ namespace MaxPractice
                 float progress = stickSweepTime / stickSweepDuration;
 
                 float sweepProgress = Mathf.Sin(progress * Mathf.PI);
-                float sweepAngle = sweepDirection * (45f - sweepProgress * 90f);
+                Vector3 toPuck = puckPos - currentPos;
+                float middle = Vector3.SignedAngle(body.transform.forward, new Vector3(toPuck.x, 0f, toPuck.z), Vector3.up);
+                float sweepAngle = Mathf.Clamp(middle + sweepDirection * (45f - sweepProgress * 90f), -90f, 90f);
 
                 float puckHeight = puckPos.y;
                 float verticalAngle;
@@ -1117,7 +828,7 @@ namespace MaxPractice
         /// <summary>
         /// Helper for idle/no-threat paths: if a puck exists behind the net, turn the head to
         /// watch it and return true (with the puck's world position via out param so callers
-        /// can also bias the body toward that side). Otherwise reset any active behind-net
+        /// can also move the body toward that side). Otherwise reset any active behind-net
         /// look and return false.
         /// </summary>
         private bool TryLookAtPuckBehindNet(out Vector3 puckPosOut)
@@ -1133,17 +844,6 @@ namespace MaxPractice
             puckPosOut = behind.transform.position;
             LookAtPuckBehindNet(puckPosOut, body.transform.position);
             return true;
-        }
-
-        /// <summary>
-        /// Compute a lateral bias toward the puck behind the net, as an offset from the net's
-        /// own centre. 40% of the puck's offset from that centre, clamped to ±1.0m so the
-        /// goalie still stays inside the goal width (~1.5m half-width) without exposing the
-        /// far post.
-        /// </summary>
-        private float ComputeBehindNetCheat(Vector3 puckPos)
-        {
-            return Mathf.Clamp((puckPos.x - goalPos.x) * 0.4f, -1.0f, 1.0f);
         }
 
         /// <summary>
@@ -1184,11 +884,344 @@ namespace MaxPractice
             catch { }
         }
 
+        // ------------------------------------------------------------------
+        // Playing the puck
+        //
+        // The numbers are measured, not guessed: by firing 1,298 shots that real players took on
+        // net at him again, and by mapping what his body stops standing, down and in a dash.
+        // ------------------------------------------------------------------
+
+        // His spot is on the line from the middle of the net to the puck, this far out from the
+        // goal line. At a sharp angle that line leads out past the post, so there he comes back
+        // to it along an arc, the way people in goal do.
+        private const float PlayDepth = 1.25f;
+        private const float ArcRadius = 1.6f;
+        private const float PostSide = 1.1f;
+        private const float PostDepth = 0.55f;
+        private const float LeadTime = 0.15f;       // he moves with a carried puck, not after it
+
+        // Down, his pads close the ice for 0.9 m to either side, and above them there is little
+        // more than his chest. Going down takes longer than most shots do, getting up doesn't:
+        // so he waits down, and gets up for a high one.
+        private const float DownWithin = 8f;
+        private const float StepOutBeyond = 4.5f;
+        private const float DownFor = 0.6f;         // seconds: a low shot from further out, he goes down for it now
+        private const float RiseHeight = 0.45f;
+        private const float PadReach = 0.75f;
+        private const float BodyReach = 0.25f;
+        private const float JumpAbove = 1.1f;
+
+        // One dash is 6 m/s, and he used to end up well past anything closer than 0.8 m.
+        private const float DashFrom = 0.3f;
+        private const float NormalDamping = 4f;
+        private const float BrakeDamping = 14f;
+        private const float SkateDamping = 0.5f;
+        private const float SlideDrag = 1f;         // the ice itself, while he is down
+        private const float SkateSpeed = 2f;
+        private const float StickReach = 2.5f;
+
+        // With the puck behind the net.
+        private const float GuardSide = 0.65f;
+        private const float GuardDepth = 0.6f;
+        private const float GuardDownWithin = 2.5f;
+
+        private float _damping = NormalDamping;
+        private bool gliding = false;
+        private Vector3 glideTo;
+        private int legIn = 0;
+        private bool legInDown = false;
+        private bool steppingOut = false;
+
+        private void SetDamping(float damping)
+        {
+            _damping = damping;
+            if (rb != null) rb.linearDamping = damping;
+        }
+
+        /// <summary>A puck in front of him that could be shot, or has been.</summary>
+        private void Defend(Puck puck, Vector3 puckPos, Vector3 currentPos, float puckSpeed, float distToPuck)
+        {
+            ExitIdle();
+            StopLookingAtPuckBehind(); // active threat in front - eyes forward
+
+            bool isShot = ReadShot(puck, puckPos, currentPos, out Vector3 passesAt, out float passesIn);
+
+            Vector3 spot = currentPos;
+            if (distToPuck >= 0.45f)
+            {
+                spot = SpotFor(isShot || puckSpeed > 12f ? puckPos : puckPos + Vector3.ClampMagnitude(new Vector3(puckVelocity.x, 0f, puckVelocity.z), 8f) * LeadTime);
+
+                // The spot is the ANGLE: between the puck and the middle of the net. That is right
+                // for a puck somebody is carrying and wrong for a shot, which passes him well off
+                // that line when it is aimed near a post. So as a shot gets near, he moves onto its path.
+                if (isShot) spot = Vector3.Lerp(spot, new Vector3(passesAt.x, 0f, currentPos.z), Mathf.Clamp01(ShotTrustFrom - passesIn));
+            }
+
+            Vector3 right = body.transform.right;
+            Vector3 toSpot = spot - currentPos;
+            float beside = toSpot.x * right.x + toSpot.z * right.z;
+            float ahead = toSpot.x * body.transform.forward.x + toSpot.z * body.transform.forward.z;
+            float sideways = Vector3.Dot(rb.linearVelocity, right);
+
+            // Down he can't come out or go back. He gets up for that while nothing can happen: on
+            // his feet he is open along the ice, and half a metre too deep costs him far less.
+            steppingOut = !isShot && distToPuck > StepOutBeyond && puckSpeed < 10f && Mathf.Abs(ahead) > (steppingOut ? 0.15f : 0.5f);
+
+            playerInput.StopInput.ServerValue = false;
+            if (isShot && passesIn < DownFor) MeetShot(beside, passesAt.y, sideways);
+            else if (distToPuck < DownWithin && !steppingOut) HoldDown(beside, sideways);
+            else if (Mathf.Abs(beside) > 1f) { StopSkating(); HoldDown(beside, sideways); }
+            else SkateTo(toSpot);
+
+            if (isShot) StickToPath(puck, puckPos);
+            else if (isSweeping) UpdateStickSweep(puckPos, currentPos);
+            else UpdateStickToTrackPuck(puckPos, currentPos);
+
+            // The stick is on its way to a shot, so it only pokes at what somebody is carrying.
+            if (!isShot && distToPuck < pokeDistance && puckSpeed < 10f && Time.time - lastPokeTime > pokeCooldown)
+            {
+                if (IsPuckDangerous(puckPos))
+                {
+                    // Opposing player is right on the puck - sweep it away from danger.
+                    TryPoke(puckPos, currentPos);
+                    lastPokeTime = Time.time;
+                }
+                else if (distToPuck < 1.5f && puckSpeed < 4f)
+                {
+                    // Safe AND puck is essentially under control - outlet pass to a teammate.
+                    TryPassPuck(puckPos, currentPos);
+                    lastPokeTime = Time.time;
+                }
+            }
+
+            // Dropping in from above him, under the bar: he goes up for it.
+            if (isShot && passesAt.y > JumpAbove && passesIn < 0.25f && !body.IsSliding && Time.time - lastJumpTime > jumpCooldown)
+            {
+                playerInput.JumpInput.ServerValue += 1;
+                lastJumpTime = Time.time;
+            }
+
+            FacePuck(puckPos, currentPos);
+        }
+
+        /// <summary>Where he belongs for a puck in that place.</summary>
+        private Vector3 SpotFor(Vector3 puckPos)
+        {
+            float inward = isRedTeam ? 1f : -1f;
+            float side = puckPos.x - goalPos.x;
+            float puckOut = Mathf.Max((puckPos.z - goalPos.z) * inward, 0.2f);
+            float far = Mathf.Sqrt(side * side + puckOut * puckOut);
+
+            float along = Mathf.Min(PlayDepth * far / puckOut, ArcRadius);
+            along = Mathf.Min(along, Mathf.Max(far - 0.5f, 0.4f));   // never out past the puck
+            float x = Mathf.Clamp(side / far * along, -PostSide, PostSide);
+            float depth = Mathf.Max(puckOut / far * along, PostDepth);
+            return new Vector3(goalPos.x + x, 0f, goalPos.z + inward * depth);
+        }
+
+        /// <summary>Nothing to stop just now: at the post while the puck is behind the net, otherwise back in the middle.</summary>
+        private void Wait(Vector3 currentPos)
+        {
+            ResetInputs();
+            if (TryLookAtPuckBehindNet(out Vector3 behindPos))
+            {
+                GuardPost(behindPos, currentPos);
+                return;
+            }
+            UpdateIdle();
+            if (!isIdling) ResetStickToCenter();
+            ReturnToCenter(currentPos, goalPos, isRedTeam);
+        }
+
+        /// <summary>
+        /// The puck is behind the net. He waits close in front of the line, over to the side it is
+        /// on, and with his pads on the ice when it could be round the post in a moment.
+        /// </summary>
+        private void GuardPost(Vector3 puckPos, Vector3 currentPos)
+        {
+            ExitIdle();
+            float inward = isRedTeam ? 1f : -1f;
+            float side = puckPos.x - goalPos.x;
+            float x = Mathf.Clamp(side * 0.4f, -GuardSide, GuardSide);
+            Vector3 toSpot = new Vector3(goalPos.x + x, 0f, goalPos.z + inward * GuardDepth) - currentPos;
+
+            Vector3 right = body.transform.right, forward = body.transform.forward;
+            float beside = toSpot.x * right.x + toSpot.z * right.z;
+            float ahead = toSpot.x * forward.x + toSpot.z * forward.z;
+            float toPost = Mathf.Sqrt(Mathf.Pow(Mathf.Abs(side) - 0.9f, 2f) + Mathf.Pow(puckPos.z - goalPos.z, 2f));
+
+            playerInput.StopInput.ServerValue = false;
+            if (toPost < GuardDownWithin && Mathf.Abs(ahead) < 0.3f) HoldDown(beside, Vector3.Dot(rb.linearVelocity, right));
+            else SkateTo(toSpot);
+
+            float angle = Mathf.Clamp(side * 20f, -35f, 35f) * inward;
+            Quaternion facing = Quaternion.Euler(0f, (isRedTeam ? 0f : 180f) + angle, 0f);
+            body.transform.rotation = Quaternion.Slerp(body.transform.rotation, facing, 0.1f);
+        }
+
+        /// <summary>
+        /// A shot on its way: a dash if it would pass beside him, and up or down for its height.
+        /// beside is how far to his right it passes.
+        /// </summary>
+        private void MeetShot(float beside, float height, float sideways)
+        {
+            StopSkating();
+            bool high = height > RiseHeight;
+            bool wide = Mathf.Abs(Missing(beside, sideways)) > (high ? BodyReach : PadReach);
+
+            // A dash starts from down, also the one for a high shot. He gets up out of it.
+            bool canDash = Time.time - lastDashTime > dashCooldown;
+            bool down = !high || (wide && canDash);
+            playerInput.SlideInput.ServerValue = down;
+            if (wide && canDash) DashTo(beside);
+            GlideTo(beside);
+        }
+
+        /// <summary>Down on his spot. Closer than a dash is worth he leaves it: his pads reach further than that.</summary>
+        private void HoldDown(float beside, float sideways)
+        {
+            StopSkating();
+            playerInput.SlideInput.ServerValue = true;
+            if (Mathf.Abs(Missing(beside, sideways)) > DashFrom && Time.time - lastDashTime > dashCooldown) DashTo(beside);
+            GlideTo(beside);
+        }
+
+        /// <summary>What is still missing to a point beside him once he has glided out, or braked, to get as near as he can.</summary>
+        private static float Missing(float beside, float sideways)
+        {
+            float shortest = sideways / (BrakeDamping + SlideDrag);
+            float longest = sideways / (NormalDamping + SlideDrag);
+            return beside - Mathf.Clamp(beside, Mathf.Min(shortest, longest), Mathf.Max(shortest, longest));
+        }
+
+        private void DashTo(float beside)
+        {
+            if (!body.IsSliding) return;   // next time: he is on his way down
+            if (beside > 0f) Game.DashRight(body); else Game.DashLeft(body);
+            lastDashTime = Time.time;
+            legIn = 3;
+        }
+
+        private void GlideTo(float beside)
+        {
+            gliding = true;
+            glideTo = body.transform.position + body.transform.right * beside;
+        }
+
+        /// <summary>
+        /// Digs in just hard enough to end up on his spot. On every physics tick: a dash is so fast
+        /// that a short one was over before he next thought about it.
+        /// </summary>
+        private void Brake()
+        {
+            if (body == null || rb == null) return;
+            Vector3 right = body.transform.right;
+            float beside = Vector3.Dot(glideTo - body.transform.position, right);
+            float sideways = Vector3.Dot(rb.linearVelocity, right);
+            float speed = Mathf.Abs(sideways);
+            float drag = speed < 0.3f ? NormalDamping
+                : beside * sideways <= 0f ? BrakeDamping
+                : speed / Mathf.Max(Mathf.Abs(beside), 0.05f) - SlideDrag;
+            SetDamping(Mathf.Clamp(drag, NormalDamping, BrakeDamping));
+        }
+
+        /// <summary>
+        /// The leg he dashes off with stays out for a quarter of a second and leaves a gap a puck
+        /// fits through, right beside him. Letting go of the slide for a single tick brings it
+        /// back in at once, and he glides on with his pads closed.
+        /// </summary>
+        private void PullLegIn(bool thought)
+        {
+            if (legIn == 0) return;
+            legIn--;
+            try
+            {
+                if (legIn == 1)
+                {
+                    legInDown = playerInput.SlideInput.ServerValue;
+                    playerInput.SlideInput.ServerValue = false;
+                }
+                else if (legIn == 0 && legInDown && !thought) playerInput.SlideInput.ServerValue = true;
+            }
+            catch { legIn = 0; }
+        }
+
+        /// <summary>
+        /// On his skates to his spot, with the keys a player has: forwards and backwards, turned to
+        /// the side by the lateral ones. Without letting go of those he can go one way and back.
+        /// </summary>
+        private void SkateTo(Vector3 toSpot)
+        {
+            playerInput.SlideInput.ServerValue = false;
+
+            Vector3 to = body.transform.InverseTransformDirection(toSpot); to.y = 0f;
+            Vector3 speed = body.transform.InverseTransformDirection(rb.linearVelocity); speed.y = 0f;
+            float far = to.magnitude;
+            Vector3 push = (far < 0.1f ? Vector3.zero : to / far * Mathf.Min(SkateSpeed, far * 4f)) - speed;
+            if (push.magnitude < 0.15f) { StopSkating(); return; }
+
+            SetDamping(SkateDamping);
+            float turned = body.Laterality * 90f * Mathf.Deg2Rad;   // where his skates point now
+            bool forwards = push.x * Mathf.Sin(turned) + push.z * Mathf.Cos(turned) >= 0f;
+            if (!forwards) push = -push;
+            float wanted = Mathf.Clamp(Mathf.Atan2(push.x, push.z) * Mathf.Rad2Deg / 90f, -1f, 1f);
+            playerInput.LateralRightInput.ServerValue = wanted > body.Laterality + 0.1f;
+            playerInput.LateralLeftInput.ServerValue = wanted < body.Laterality - 0.1f;
+            playerInput.MoveInput.ServerValue = new Vector2(0f, forwards ? 1f : -1f);
+        }
+
+        private void StopSkating()
+        {
+            playerInput.LateralLeftInput.ServerValue = false;
+            playerInput.LateralRightInput.ServerValue = false;
+            playerInput.MoveInput.ServerValue = Vector2.zero;
+        }
+
+        /// <summary>The blade goes to where the shot comes into its reach, not to where the puck is now.</summary>
+        private void StickToPath(Puck puck, Vector3 puckPos)
+        {
+            isSweeping = false;
+            StickPositioner stick = controlledPlayer.StickPositioner;
+            if (stick == null || puck.Rigidbody == null) return;
+
+            Vector3 from = stick.RaycastOriginPosition;
+            Vector3 velocity = puck.Rigidbody.linearVelocity;
+            Vector3 at = puckPos;
+            for (float t = 0.02f; t < 1.5f; t += 0.02f)
+            {
+                at = puckPos + velocity * t;
+                at.y = Mathf.Max(0f, at.y - 0.5f * 9.81f * t * t);
+                if ((at - from).sqrMagnitude < StickReach * StickReach) break;
+            }
+
+            Vector3 aim = Quaternion.Inverse(stick.transform.rotation) * (at - from);
+            Vector2 min = playerInput.MinimumStickRaycastOriginAngle, max = playerInput.MaximumStickRaycastOriginAngle;
+            float down = -Mathf.Atan2(aim.y, new Vector2(aim.x, aim.z).magnitude) * Mathf.Rad2Deg;
+            float side = Mathf.Atan2(aim.x, aim.z) * Mathf.Rad2Deg;
+            playerInput.StickRaycastOriginAngleInput.ServerValue = new Vector2(Mathf.Clamp(down, min.x, max.x), Mathf.Clamp(side, min.y, max.y));
+        }
+
+        /// <summary>Turned to the puck: all the way when it is in his crease, up to 45 degrees otherwise.</summary>
+        private void FacePuck(Vector3 puckPos, Vector3 currentPos)
+        {
+            Vector3 toPuck = puckPos - currentPos;
+            toPuck.y = 0f;
+            if (toPuck.sqrMagnitude < 0.01f) return;
+
+            bool inCrease = Vector3.Distance(puckPos, goalPos) < 3f;
+            Vector3 out_ = isRedTeam ? Vector3.forward : Vector3.back;
+            float angle = Vector3.SignedAngle(out_, toPuck, Vector3.up);
+            if (!inCrease) angle = Mathf.Clamp(angle, -45f, 45f);
+            Quaternion facing = Quaternion.Euler(0f, (isRedTeam ? 0f : 180f) + angle, 0f);
+            body.transform.rotation = Quaternion.Slerp(body.transform.rotation, facing, 0.1f);
+        }
+
         // Seconds before a shot is level with him that he starts to leave the angle for its path.
         // A second later he is all the way onto it.
         private const float ShotTrustFrom = 1.5f;
         private const float ShotMaxSeconds = 4f;    // slower than this to the net is no shot
-        private const float ShotNetMargin = 0.6f;   // past the edge of his area and still "on net"
+        private const float ShotNetHalf = 1.25f;    // this far from the middle of the net and still worth a move: post, puck and a bit
+        private const float ShotNetTop = 1.5f;
         private const float ShotReadTime = 0.2f;
 
         // Carried is within a metre of a blade and not going much faster or slower than its owner.
@@ -1198,11 +1231,6 @@ namespace MaxPractice
         // The puck's course as he last saw it, and for how long it has been free and going that way.
         private Vector3 watchedVelocity;
         private float watchedFor;
-
-        // What his pads stop while he is down, and for how long a dash leaves a hole in them.
-        private const float PadReach = 0.9f;
-        private const float PadHeight = 0.4f;
-        private const float DashLegOut = 0.6f;
 
         /// <summary>
         /// Where a shot will be when it is level with him, and in how many seconds. False for a
@@ -1236,7 +1264,9 @@ namespace MaxPractice
             if (closing < 0.3f || puckDepth <= 0f || puckDepth > closing * ShotMaxSeconds) return false;
 
             float xAtLine = puckPos.x + velocity.x * puckDepth / closing;
-            if (Mathf.Abs(xAtLine - goalPos.x) > goalWidth + ShotNetMargin) return false;
+            if (Mathf.Abs(xAtLine - goalPos.x) > ShotNetHalf) return false;
+            float toLine = puckDepth / closing;
+            if (puckPos.y + velocity.y * toLine - 0.5f * 9.81f * toLine * toLine > ShotNetTop) return false;
 
             float goalieDepth = (currentPos.z - goalPos.z) * inward;
             passesIn = Mathf.Max(0f, (puckDepth - goalieDepth) / closing);
@@ -1277,16 +1307,38 @@ namespace MaxPractice
             catch { return false; }
         }
 
-        private void ReturnToCenter(Vector3 currentPos, Vector3 gPos, bool redTeam, float xBias = 0f)
+        /// <summary>
+        /// Straight back to his spot from outside the crease: up on his skates and backing in,
+        /// facing the play. ReturnToCenter lines him up with small moves and is far too slow for it.
+        /// </summary>
+        private void SkateHome(Vector3 currentPos)
+        {
+            try
+            {
+                playerInput.StopInput.ServerValue = false;
+
+                Vector3 toHome = goalPos - currentPos;
+                toHome.z += isRedTeam ? 1.2f : -1.2f;
+                toHome.y = 0f;
+                Vector3 velocity = rb.linearVelocity;
+                Vector3 wanted = toHome.normalized * SkateHomeSpeed;
+                wanted.y = velocity.y;
+                rb.linearVelocity = Vector3.Lerp(velocity, wanted, 0.3f);
+
+                Quaternion facingOut = Quaternion.LookRotation(isRedTeam ? Vector3.forward : Vector3.back);
+                body.transform.rotation = Quaternion.Slerp(body.transform.rotation, facingOut, 0.1f);
+            }
+            catch { }
+        }
+        private const float SkateHomeSpeed = 5.5f;
+
+        private void ReturnToCenter(Vector3 currentPos, Vector3 gPos, bool redTeam)
         {
             if (playerInput == null || rb == null || body == null) return;
             try
             {
                 Vector3 targetCenter = gPos;
                 targetCenter.z += redTeam ? 1.2f : -1.2f;
-                // xBias is an offset from the net's own centre, not a world X: on a rink with
-                // an ArenaOffsetX the net doesn't sit on world 0.
-                targetCenter.x = gPos.x + xBias; // 0 = centered, ±ish = cheat toward a side
 
                 Vector3 toCenter = targetCenter - currentPos;
                 toCenter.y = 0;
@@ -1307,7 +1359,13 @@ namespace MaxPractice
 
                 bool isPostDashStand = (Time.time - lastDashTime) < postDashStandDuration;
 
-                if (isBrakingOvershoot || isPostDashStand)
+                // The last bit he skates. The moves below stop up to half a metre short.
+                bool nearly = Mathf.Abs(lateralDist) <= 0.5f && forwardDist <= 0.6f;
+                if (nearly && !isBrakingOvershoot && !isPostDashStand)
+                {
+                    SkateTo(toCenter);
+                }
+                else if (isBrakingOvershoot || isPostDashStand)
                 {
                     try { playerInput.SlideInput.ServerValue = false; } catch { }
                 }
@@ -1330,7 +1388,7 @@ namespace MaxPractice
                     try { playerInput.SlideInput.ServerValue = false; } catch { }
                 }
 
-                if (!isSliding && forwardDist > 0.2f)
+                if (!nearly && !isSliding && forwardDist > 0.2f)
                 {
                     try
                     {
@@ -1358,7 +1416,7 @@ namespace MaxPractice
                     }
                     catch { }
                 }
-                else if (!isSliding)
+                else if (!nearly && !isSliding)
                 {
                     try { playerInput.MoveInput.ServerValue = Vector2.zero; } catch { }
                 }
@@ -1554,40 +1612,6 @@ namespace MaxPractice
                 return bestPuck;
             }
             catch { return null; }
-        }
-
-        private IEnumerator ResetAfterSave()
-        {
-            yield return new WaitForSeconds(2.0f);
-
-            if (controlledPlayer == null || !GoalieAIManager.IsAIGoalie(controlledPlayer))
-            {
-                resetScheduled = false;
-                yield break;
-            }
-            // Not mid-routine, and not while it is down: standing it up by hand here put it back
-            // on its feet with no balance, and it went straight over again.
-            if (isSad || isCelebrating || isIntermission || (body != null && IsDown(body))) { resetScheduled = false; yield break; }
-
-            try
-            {
-                bool isRed = team == PlayerTeam.Red;
-                Vector3 gPos = GoalGeometry.Get(isRed ? PlayerTeam.Red : PlayerTeam.Blue);
-                Vector3 resetPos = gPos;
-                resetPos.z += isRed ? 1.2f : -1.2f;
-                resetPos.y = 0f;
-
-                if (body != null && body.transform != null)
-                {
-                    body.transform.position = resetPos;
-                    body.transform.rotation = Quaternion.LookRotation(isRed ? Vector3.forward : Vector3.back);
-                }
-                if (rb != null) { rb.linearVelocity = Vector3.zero; rb.angularVelocity = Vector3.zero; }
-                ResetInputs();
-            }
-            catch { }
-
-            resetScheduled = false;
         }
 
         private void ExitIdle()

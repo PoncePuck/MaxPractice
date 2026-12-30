@@ -279,9 +279,10 @@ public static class FakePlayerDetector
 
 // ============================================================================
 // SKIP COMPTWEAKS PATCHES FOR FAKE PLAYERS (AI Goalies AND Traffic Dummies)
-// These use FINALIZERS to catch exceptions from CompTweaks postfixes
-// since returning false from prefix would skip the original method we need.
-// 
+// Most of these use FINALIZERS to catch exceptions from CompTweaks postfixes.
+// A PREFIX that throws keeps the game's own method from running, and no finalizer
+// brings that back: see SkipCompTweaks_Skating.
+//
 // The physics adjustments (drag) only apply to AI GOALIES, not traffic.
 // ============================================================================
 
@@ -393,8 +394,7 @@ public static class FakeClientNetworkManagerCleanupPatch
 }
 
 /// <summary>
-/// Skip CompetitivePuckTweaks' MovementPatch (Start) for fake players.
-/// CompTweaks accesses Player.IsReplay.Value which throws null for fake players.
+/// The AI goalies' own movement settings, with or without CompTweaks.
 /// </summary>
 [HarmonyPatch(typeof(Movement), "Start")]
 [HarmonyPriority(Priority.First)]
@@ -408,11 +408,23 @@ public static class SkipCompTweaks_MovementStartPatch
             {
                 // Apply our own movement settings for the AI goalie
                 ApplyAIGoalieMovement(__instance);
-                return false; // Skip original AND CompetitivePuckTweaks patch
+                return false; // Skip original
             }
         }
         catch { }
         return true;
+    }
+
+    /// <summary>
+    /// CompTweaks' postfix runs all the same. It sets its own turn drag and then throws, because
+    /// it reads the position a player has claimed and our goalies never claim one.
+    /// </summary>
+    [HarmonyFinalizer]
+    public static Exception Finalizer(Movement __instance, Exception __exception)
+    {
+        if (__exception == null || !FakePlayerDetector.IsFakePlayerMovement(__instance)) return __exception;
+        ApplyAIGoalieMovement(__instance);
+        return null;
     }
     
     private static void ApplyAIGoalieMovement(Movement movement)
@@ -478,37 +490,52 @@ public static class SkipCompTweaks_MovementStartPatch
 }
 
 /// <summary>
-/// Catch exceptions from CompetitivePuckTweaks' ScalingTurnSpeedPatch for fake players.
-/// We use a Finalizer to catch the exception but let the original method run.
+/// Lets our players skate on a server with CompTweaks. Right before the game moves a player, on
+/// every physics tick, that mod reads the position they have claimed. Ours never claim one,
+/// because they would take it from somebody, so it threw, and the game's own method then never
+/// ran: they could not skate, turn or slow down on the ice. An AI goalie who had been pushed out
+/// of his net had trouble getting back to it, or never did.
+///
+/// So that patch is left out for them, and the game moves them as it does everywhere else. A
+/// prefix of our own that returns false would not do: the game ships HarmonyX, which runs every
+/// prefix there is no matter what an earlier one returned.
 /// </summary>
-[HarmonyPatch(typeof(Movement), "FixedUpdate")]
-public static class SkipCompTweaks_MovementFixedUpdatePatch
+public static class SkipCompTweaks_Skating
 {
-    [HarmonyFinalizer]
-    public static Exception Finalizer(Movement __instance, Exception __exception)
+    /// <summary>
+    /// Called before one of our players spawns. Not at start-up: the other mod may load after us.
+    /// </summary>
+    public static void Apply()
     {
-        // If there was an exception and this is ANY fake player (goalie or traffic), suppress it
-        if (__exception != null)
+        try
         {
-            try
+            Harmony harmony = MaxPracticePlugin.Instance.harmony;
+            var skating = Harmony.GetPatchInfo(AccessTools.Method(typeof(Movement), "FixedUpdate"));
+            if (skating == null) return;
+
+            foreach (MethodInfo theirs in skating.Prefixes.Select(p => p.PatchMethod))
             {
-                PlayerBody body = __instance != null ? __instance.GetComponent<PlayerBody>() : null;
-                if (body != null && FakePlayerDetector.IsAnyFakePlayerBody(body))
-                {
-                    return null; // Suppress the exception for fake players
-                }
+                if (theirs.DeclaringType?.Name != "ScalingTurnSpeedPatch") continue;
+                if (Harmony.GetPatchInfo(theirs)?.Owners.Contains(harmony.Id) == true) continue;
+                harmony.Patch(theirs, prefix: new HarmonyMethod(typeof(SkipCompTweaks_Skating), nameof(IsNotOurs)));
             }
-            catch { }
         }
-        return __exception; // Let other exceptions through
+        catch (Exception e)
+        {
+            Debug.LogWarning("[MaxPractice] AI players may not skate next to CompetitiveAdjustments: " + e.Message);
+        }
+    }
+
+    public static bool IsNotOurs(Movement __0)
+    {
+        return !FakePlayerDetector.IsAnyFakePlayerBody(__0.GetComponent<PlayerBody>());
     }
 }
 
 /// <summary>
 /// Catch NRE from CompetitivePuckTweaks' PlayerBodyFixedUpdatePatch on fake players.
 /// CompTweaks dereferences IsUpright/IsSideways and Player.Role inside its Postfix —
-/// both can be null/uninitialized on our AI goalies and traffic dummies. Also
-/// re-applies AI-goalie drag here so CompTweaks' zero-drag config can't override it.
+/// both can be null/uninitialized on our AI goalies and traffic dummies.
 /// </summary>
 [HarmonyPatch(typeof(PlayerBody), "FixedUpdate")]
 public static class SkipCompTweaks_PlayerBodyFixedUpdatePatch
@@ -524,52 +551,6 @@ public static class SkipCompTweaks_PlayerBodyFixedUpdatePatch
         }
         catch { }
         return __exception;
-    }
-
-    [HarmonyPostfix]
-    [HarmonyPriority(Priority.Last)]
-    public static void Postfix(PlayerBody __instance)
-    {
-        try
-        {
-            // This exists only to fight CompTweaks' zero-drag config. With no
-            // CompTweaks there is nothing to fight, and re-asserting damping 50x/sec
-            // would stomp the game's own values. ApplyAIGoaliePhysics already gates
-            // on this; this postfix did not, which only became reachable once the
-            // fake-player detection above was repaired.
-            if (!CompTweaksDetector.IsCompTweaksLoaded) return;
-            if (!NetworkManager.Singleton.IsServer) return;
-            if (__instance == null) return;
-
-            // Ordered cheapest-first, because this is PlayerBody.FixedUpdate: once per
-            // player per physics tick, ~50 Hz, for the whole session.
-            //
-            // The count test is what makes the common case free - no AI goalie on the ice
-            // means nothing to re-damp, and that is most of the time.
-            //
-            // The id comparison replaces IsFakePlayerBody. That helper is right, but its
-            // client-id fast path only short-circuits for a player who IS fake; a real
-            // player misses it and falls through to Username.Value.ToString(), so on a
-            // CompTweaks server every skater paid a string allocation every tick just to
-            // re-establish that they are not a dummy. Goalie ids only, matching what
-            // IsFakePlayer means - do NOT widen this to IsAnyFakeClientId, which would
-            // stamp goalie damping onto traffic dummies and passers too.
-            if (MaxPracticePlugin.FakePlayers.Count == 0) return;
-
-            var player = __instance.Player;   // public field; no GetComponent walk
-            if (player == null) return;
-            ulong ownerId = player.OwnerClientId;
-            if (ownerId != FakePlayerDetector.FAKE_RED_CLIENT_ID &&
-                ownerId != FakePlayerDetector.FAKE_BLUE_CLIENT_ID) return;
-
-            var rb = __instance.Rigidbody;   // public field; no GetComponent walk
-            if (rb != null)
-            {
-                rb.linearDamping = 4.0f;
-                rb.angularDamping = 1.0f;
-            }
-        }
-        catch { }
     }
 }
 
