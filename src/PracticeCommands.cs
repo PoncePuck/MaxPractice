@@ -145,6 +145,18 @@ public static class PracticeCommandPatch
             MaxPracticePlugin.LastClearCommandTime[senderSteam] = Time.realtimeSinceStartup;
     }
 
+    /// <summary>
+    /// What to add after a pass speed when the one asked for was out of range, so the
+    /// player is told the speed they got is not the speed they typed. Empty when it was
+    /// taken as given. <paramref name="limit"/> is YoyoManager.SetPassSpeed's.
+    /// </summary>
+    private static string PassSpeedLimitNote(int limit)
+    {
+        if (limit > 0) return ", the maximum on this server";
+        if (limit < 0) return ", the minimum";
+        return "";
+    }
+
     private static string TeamColor(Player p)
     {
         if (p == null) return GREY;
@@ -160,6 +172,29 @@ public static class PracticeCommandPatch
     {
         try
         {
+            // /pass <speed> - set the pass speed and nothing else: no puck, and the pass
+            // point and its lob setting stay exactly as they are.
+            //
+            // Answered ahead of the warmup gate because all it does is store a number. The
+            // F3 menu sends this when its stepper moves and treats the server as told from
+            // then on, so a refusal here would leave the two disagreeing until the player
+            // reconnected, with nothing on screen to say so.
+            if (cmd == "/pass" && parts.Length > 1
+                && MaxPractice.YoyoManager.TryParsePassSpeed(parts[1], out float askedSpeed))
+            {
+                if (!cfg.EnablePass)
+                    return false;
+
+                float setSpeed = MaxPractice.YoyoManager.SetPassSpeed(senderSteam, askedSpeed, out int speedLimit);
+                bool hasPoint = MaxPractice.YoyoManager.PlayerPassSettings.ContainsKey(senderSteam);
+
+                SendPrivate(ui, clientId,
+                    GREEN + "Pass speed set to " + B + MaxPractice.YoyoManager.FormatPassSpeed(setSpeed) + EB + EC +
+                    WHITE + PassSpeedLimitNote(speedLimit) + "." +
+                    (hasPoint ? "" : " Use /pass to set your pass point.") + EC);
+                return false;
+            }
+
             var gm = Game.GameManager;
             if (gm == null || gm.Phase != GamePhase.Warmup)
             {
@@ -213,10 +248,15 @@ public static class PracticeCommandPatch
                 SendPrivate(ui, clientId, WHITE + "/infinitestamina (/is)" + EC + GREY + " - Toggle infinite stamina" + EC);
                 SendPrivate(ui, clientId, WHITE + "/yoyo" + EC + GREY + " - Yank stick back after a shot to return puck to blade" + EC);
                 SendPrivate(ui, clientId, WHITE + "/pass [fast|slow|lob]" + EC + GREY + " - Set pass point, then /pass to spawn passes" + EC);
+                SendPrivate(ui, clientId, WHITE + "/pass [speed]" + EC + GREY + " - Set your pass speed (" +
+                    MaxPractice.YoyoManager.FormatPassSpeed(PracticeConstants.PassSpeedMin) + "-" +
+                    MaxPractice.YoyoManager.FormatPassSpeed(MaxPractice.YoyoManager.MaxPassSpeed) +
+                    ", normal is " + MaxPractice.YoyoManager.FormatPassSpeed(PracticeConstants.PassSpeedNormal) +
+                    "). The pass point stays where it is" + EC);
                 SendPrivate(ui, clientId, WHITE + "/pass here" + EC + GREY + " - Move the pass point and shooter to your blade, keeping your speed" + EC);
                 SendPrivate(ui, clientId, WHITE + "/unpass" + EC + GREY + " - Clear pass point" + EC);
                 SendPrivate(ui, clientId, WHITE + "/pop" + EC + GREY + " - Pop the last puck you touched upward" + EC);
-                SendPrivate(ui, clientId, WHITE + "/tappass [fast|slow]" + EC + GREY + " - Toggle tap pass (tap stick 3x for pass)" + EC);
+                SendPrivate(ui, clientId, WHITE + "/tappass [fast|slow|speed]" + EC + GREY + " - Toggle tap pass (tap stick 3x for pass)" + EC);
                 SendPrivate(ui, clientId, WHITE + "/tapspawn" + EC + GREY + " - Toggle tap spawn (tap stick 3x to spawn puck)" + EC);
                 SendPrivate(ui, clientId, WHITE + "/tapyoyo" + EC + GREY + " - Toggle tap yoyo (tap stick 3x to return puck)" + EC);
                 if (RinkSheets.Enabled)
@@ -464,8 +504,10 @@ public static class PracticeCommandPatch
 
             // /pass - Set pass position at stick blade, or spawn pass if already set
             // /pass fast - Set fast speed (30)
-            // /pass slow - Set slow speed (14)  
-            // /pass [no arg] - Normal speed (22) or spawn pass if position set
+            // /pass slow - Set slow speed (14)
+            // /pass [no arg] - The player's own speed (normal, 22, until they pick one) or
+            //                  spawn pass if position set
+            // /pass <speed> - handled at the top of this method, ahead of the warmup gate
             if (cmd == "/pass")
             {
                 if (!cfg.EnablePass)
@@ -488,7 +530,7 @@ public static class PracticeCommandPatch
                 {
                     Vector3 bladePos = player.Stick.BladeHandlePosition;
 
-                    float speed = 22f;
+                    float speed = MaxPractice.YoyoManager.GetPreferredPassSpeed(senderSteam);
                     bool lob = false;
                     if (MaxPractice.YoyoManager.PlayerPassSettings.TryGetValue(senderSteam, out var previous) && previous != null)
                     {
@@ -510,7 +552,7 @@ public static class PracticeCommandPatch
 
                     bool shooterHere = PracticeHelpers.SetShooter(senderSteam, bladePos, player.PlayerBody.transform.position);
                     if (shooterHere)
-                        SendPrivate(ui, clientId, GREEN + "Spawned a Passer. Use /pass, or /pass fast|slow|lob to change speed." + EC);
+                        SendPrivate(ui, clientId, GREEN + "Spawned a Passer. Use /pass, or /pass fast|slow|lob to change speed. /pass 25 sets any speed." + EC);
                     else
                         SendPrivate(ui, clientId, RED + "Could not stand the shooter up." + WHITE + " The pass point itself is saved either way, so passes still work. They just fire from the blade point instead of the machine." + EC);
                     return false;
@@ -519,7 +561,14 @@ public static class PracticeCommandPatch
                 // Check if setting speed or position
                 if (speedArg == "fast" || speedArg == "slow" || speedArg == "lob")
                 {
-                    float speed = speedArg == "fast" ? 30f : (speedArg == "slow" ? 14f : 18f);
+                    float presetSpeed = speedArg == "fast" ? PracticeConstants.PassSpeedFast
+                                      : (speedArg == "slow" ? PracticeConstants.PassSpeedSlow : PracticeConstants.PassSpeedLob);
+                    // Held to the server's range like any other speed, or MaxPassSpeed would
+                    // cap /pass 30 and still let /pass fast through.
+                    float speed = MaxPractice.YoyoManager.ClampPassSpeed(presetSpeed);
+                    string speedLabel = speed == presetSpeed
+                        ? speedArg
+                        : speedArg + ", held to " + MaxPractice.YoyoManager.FormatPassSpeed(speed) + " on this server";
                     Vector3 bladePos = player.Stick.BladeHandlePosition;
                     
                     MaxPractice.YoyoManager.PlayerPassSettings[senderSteam] = new MaxPractice.YoyoManager.PassSettings
@@ -530,7 +579,7 @@ public static class PracticeCommandPatch
                     };
                     
                     bool shooterUp = PracticeHelpers.SetShooter(senderSteam, bladePos, player.PlayerBody.transform.position);
-                    SendPrivate(ui, clientId, GREEN + $"Pass position set! Speed: {speedArg}. Use /pass to spawn passes." + EC);
+                    SendPrivate(ui, clientId, GREEN + $"Pass position set! Speed: {speedLabel}. Use /pass to spawn passes." + EC);
                     if (!shooterUp)
                         SendPrivate(ui, clientId, RED + "Could not stand the shooter up." + WHITE + " The pass point itself is saved either way, so passes still work. They just fire from the blade point instead of the machine." + EC);
                     return false;
@@ -541,15 +590,16 @@ public static class PracticeCommandPatch
                 if (!MaxPractice.YoyoManager.PlayerPassSettings.TryGetValue(senderSteam, out var settings)
                     || !RinkSheets.OnSameSheet(settings.PassFromPosition, player.PlayerBody.transform.position))
                 {
-                    // No position saved - save current position with normal speed
+                    // No position saved - save current position at the player's own speed,
+                    // which is normal until they have picked one with /pass <speed>
                     Vector3 bladePos = player.Stick.BladeHandlePosition;
                     MaxPractice.YoyoManager.PlayerPassSettings[senderSteam] = new MaxPractice.YoyoManager.PassSettings
                     {
                         PassFromPosition = bladePos,
-                        Speed = 22f
+                        Speed = MaxPractice.YoyoManager.GetPreferredPassSpeed(senderSteam)
                     };
                     bool shooterUp2 = PracticeHelpers.SetShooter(senderSteam, bladePos, player.PlayerBody.transform.position);
-                    SendPrivate(ui, clientId, GREEN + "Pass position set! Use /pass again to spawn passes, or /pass fast|slow|lob to change speed." + EC);
+                    SendPrivate(ui, clientId, GREEN + "Pass position set! Use /pass again to spawn passes, or /pass fast|slow|lob to change speed. /pass 25 sets any speed." + EC);
                     if (!shooterUp2)
                         SendPrivate(ui, clientId, RED + "Could not stand the shooter up." + WHITE + " The pass point itself is saved either way, so passes still work. They just fire from the blade point instead of the machine." + EC);
                     return false;
@@ -607,6 +657,22 @@ public static class PracticeCommandPatch
                 {
                     return false;
                 }
+                // /tappass <speed> - a number is a speed, never a toggle. Read first so that
+                // sending one while tap pass is already on changes the speed instead of
+                // switching the thing off, which is what any other argument does there.
+                float tapAskedSpeed = 0f;
+                bool tapHasSpeed = parts.Length > 1
+                    && MaxPractice.YoyoManager.TryParsePassSpeed(parts[1], out tapAskedSpeed);
+
+                if (tapHasSpeed && MaxPractice.YoyoManager.PlayerTapPassSettings.ContainsKey(senderSteam))
+                {
+                    float tapSetSpeed = MaxPractice.YoyoManager.SetPassSpeed(senderSteam, tapAskedSpeed, out int tapSpeedLimit);
+                    SendPrivate(ui, clientId,
+                        GREEN + "Tap pass speed set to " + B + MaxPractice.YoyoManager.FormatPassSpeed(tapSetSpeed) + EB + EC +
+                        WHITE + PassSpeedLimitNote(tapSpeedLimit) + "." + EC);
+                    return false;
+                }
+
                 // Check if already enabled - toggle off
                 if (MaxPractice.YoyoManager.PlayerTapPassSettings.ContainsKey(senderSteam))
                 {
@@ -639,17 +705,30 @@ public static class PracticeCommandPatch
                     .TryGetValue(senderSteam, out var sharedPass);
 
                 string speedArg = "normal";
-                float speed = hadPass ? sharedPass.Speed : 22f;
+                float speed = hadPass ? sharedPass.Speed : MaxPractice.YoyoManager.GetPreferredPassSpeed(senderSteam);
                 Vector3 bladePos = hadPass ? sharedPass.PassFromPosition : player.Stick.BladeHandlePosition;
                 bool isLob = hadPass && sharedPass.IsLob;
 
-                // An explicit speed re-aims at the blade, the same as /pass fast|slow.
-                if (parts.Length > 1)
+                if (tapHasSpeed)
+                {
+                    // A number changes the speed and nothing else, the same as /pass <speed>:
+                    // a point that is already up stays where it is, lob and all.
+                    speed = MaxPractice.YoyoManager.SetPassSpeed(senderSteam, tapAskedSpeed, out int tapLimit);
+                    speedArg = MaxPractice.YoyoManager.FormatPassSpeed(speed) + PassSpeedLimitNote(tapLimit);
+                }
+                // A named speed re-aims at the blade, the same as /pass fast|slow.
+                else if (parts.Length > 1)
                 {
                     speedArg = parts[1].ToLowerInvariant();
-                    if (speedArg == "fast") speed = 32f;
-                    else if (speedArg == "slow") speed = 14f;
-                    else { speedArg = "normal"; speed = 22f; }
+                    float namedSpeed;
+                    if (speedArg == "fast") namedSpeed = PracticeConstants.TapPassSpeedFast;
+                    else if (speedArg == "slow") namedSpeed = PracticeConstants.PassSpeedSlow;
+                    else { speedArg = "normal"; namedSpeed = PracticeConstants.PassSpeedNormal; }
+
+                    // Held to the server's range, or MaxPassSpeed would not cap this route.
+                    speed = MaxPractice.YoyoManager.ClampPassSpeed(namedSpeed);
+                    if (speed != namedSpeed)
+                        speedArg += ", held to " + MaxPractice.YoyoManager.FormatPassSpeed(speed) + " on this server";
 
                     bladePos = player.Stick.BladeHandlePosition;
                     isLob = false;
@@ -657,6 +736,10 @@ public static class PracticeCommandPatch
                 else if (hadPass)
                 {
                     speedArg = "from your pass point";
+                }
+                else if (speed != PracticeConstants.PassSpeedNormal)
+                {
+                    speedArg = MaxPractice.YoyoManager.FormatPassSpeed(speed);
                 }
 
                 // Write both so /pass and /tappass can never disagree about the point.

@@ -27,7 +27,87 @@ namespace MaxPractice
         
         // Tap pass settings per player (clientId -> settings)
         public static Dictionary<ulong, TapPassSettings> PlayerTapPassSettings = new Dictionary<ulong, TapPassSettings>();
-        
+
+        // The pass speed a player picked with /pass <speed> (steamId -> m/s).
+        //
+        // Kept apart from PlayerPassSettings on purpose. That entry is the pass POINT, and
+        // it goes with the shooter on /unpass and on every warmup exit; this is only a
+        // number, names no prop, and is what the next point should start at. So it lasts
+        // until the player disconnects, and the F3 menu's stepper does not fall out of
+        // step with the server every time a point is cleared.
+        public static Dictionary<ulong, float> PlayerPassSpeed = new Dictionary<ulong, float>();
+
+        /// <summary>The fastest pass this server allows: the config value, held to sane ends.</summary>
+        public static float MaxPassSpeed
+        {
+            get
+            {
+                float max = cfg != null ? cfg.MaxPassSpeed : PracticeConstants.PassSpeedHardMax;
+                if (float.IsNaN(max)) max = PracticeConstants.PassSpeedHardMax;
+                return Mathf.Clamp(max, PracticeConstants.PassSpeedMin, PracticeConstants.PassSpeedHardMax);
+            }
+        }
+
+        public static float ClampPassSpeed(float speed)
+        {
+            return Mathf.Clamp(speed, PracticeConstants.PassSpeedMin, MaxPassSpeed);
+        }
+
+        /// <summary>
+        /// The speed a new pass point should start at: what the player picked, or normal.
+        /// Clamped on the way out, so a cap lowered since they picked still holds.
+        /// </summary>
+        public static float GetPreferredPassSpeed(ulong steamId)
+        {
+            return ClampPassSpeed(PlayerPassSpeed.TryGetValue(steamId, out float picked)
+                ? picked
+                : PracticeConstants.PassSpeedNormal);
+        }
+
+        /// <summary>
+        /// Set a player's pass speed. An out-of-range request is not refused: it is stored at
+        /// the limit it ran into, and <paramref name="limit"/> says which (-1 the minimum,
+        /// +1 the maximum, 0 neither) so the caller can tell the player.
+        ///
+        /// A point that is already up takes the new speed where it stands. Its position and
+        /// its lob setting are left alone - that is the difference from /pass fast|slow|lob.
+        /// </summary>
+        /// <returns>The speed that was stored.</returns>
+        public static float SetPassSpeed(ulong steamId, float requested, out int limit)
+        {
+            float speed = ClampPassSpeed(requested);
+            limit = requested > speed ? 1 : (requested < speed ? -1 : 0);
+
+            PlayerPassSpeed[steamId] = speed;
+            if (PlayerPassSettings.TryGetValue(steamId, out var pass) && pass != null)
+                pass.Speed = speed;
+            if (PlayerTapPassSettings.TryGetValue(steamId, out var tap) && tap != null)
+                tap.Speed = speed;
+
+            return speed;
+        }
+
+        /// <summary>
+        /// Read a speed argument. Invariant culture, so "25.5" means the same on every
+        /// server whatever its locale; NaN and the infinities parse as floats and are not
+        /// speeds.
+        /// </summary>
+        public static bool TryParsePassSpeed(string text, out float speed)
+        {
+            speed = 0f;
+            if (string.IsNullOrEmpty(text)) return false;
+            if (!float.TryParse(text, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out speed))
+                return false;
+            return !float.IsNaN(speed) && !float.IsInfinity(speed);
+        }
+
+        /// <summary>A speed as chat and the menu print it: "25", or "25.5" when it has a fraction.</summary>
+        public static string FormatPassSpeed(float speed)
+        {
+            return speed.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         // Tap spawn enabled per player (clientId -> enabled)
         public static HashSet<ulong> TapSpawnPlayers = new HashSet<ulong>();
         
@@ -96,6 +176,8 @@ namespace MaxPractice
 
             PlayerPassSettings.Clear();
             PlayerTapPassSettings.Clear();
+            // PlayerPassSpeed is left standing on purpose: it points at nothing, and it is
+            // the speed the next warmup's first pass point should start at.
             TapSpawnPlayers.Clear();
             TapYoyoPlayers.Clear();
             TapBackpassPlayers.Clear();
@@ -114,7 +196,7 @@ namespace MaxPractice
         public class PassSettings
         {
             public Vector3 PassFromPosition;
-            public float Speed; // fast=30, normal=22, slow=14
+            public float Speed; // m/s: fast=30, normal=22, slow=14, or whatever /pass <speed> set
             public bool IsLob; // high arc vs low arc
         }
         
@@ -974,8 +1056,21 @@ namespace MaxPractice
             // Update global cooldown
             MaxPracticePlugin.LastPuckSpawnTime[steamId] = currentTime;
             
+            // Clamped again here rather than trusted from when it was stored: MaxPassSpeed
+            // can be lowered in the config while a point is standing.
+            float speed = ClampPassSpeed(settings.Speed);
+
             Vector3 startPos = settings.PassFromPosition;
-            Vector3 targetPos = Instance.PredictStickPosition(player);
+
+            // Lead the player by this pass's own flight time. This used to take
+            // PredictStickPosition's defaults (10 m at 25 m/s) whatever the pass was, which
+            // was close enough for three presets and is not for a speed the player picked:
+            // an 8 m/s pass is in the air three times as long as that assumes.
+            Vector3 leadFrom = player.PlayerBody != null
+                ? player.PlayerBody.transform.position
+                : player.transform.position;
+            Vector3 targetPos = Instance.PredictStickPosition(
+                player, Vector3.Distance(startPos, leadFrom), speed);
 
             // Swing the shooter round so it's pointing where this pass is going,
             // then fire from its muzzle. Aiming first matters: the muzzle sits on
@@ -989,8 +1084,8 @@ namespace MaxPractice
             if (pm == null) return false;
             
             // Calculate ballistic velocity
-            Vector3? launchVel = Instance.CalculateBallisticVelocity(startPos, targetPos, settings.Speed);
-            
+            Vector3? launchVel = Instance.CalculateBallisticVelocity(startPos, targetPos, speed);
+
             Vector3 initialVelocity;
             if (launchVel.HasValue)
             {
@@ -999,7 +1094,7 @@ namespace MaxPractice
             else
             {
                 // Fallback
-                initialVelocity = (targetPos - startPos).normalized * settings.Speed;
+                initialVelocity = (targetPos - startPos).normalized * speed;
             }
             
             Puck newPuck = PracticeHelpers.SpawnPuckWithCleanup(startPos, Quaternion.identity, initialVelocity, false);
@@ -1008,7 +1103,7 @@ namespace MaxPractice
             {
                 // Aimed with the puck's own drag, so only once there is a puck.
                 if (settings.IsLob && newPuck.Rigidbody != null)
-                    newPuck.Rigidbody.linearVelocity = CalculateLobVelocity(newPuck, startPos, targetPos, settings.Speed);
+                    newPuck.Rigidbody.linearVelocity = CalculateLobVelocity(newPuck, startPos, targetPos, speed);
 
                 // Gravity is ON by default - let physics handle it
                 RegisterPuckForPlayer(newPuck, player);
@@ -1085,6 +1180,7 @@ namespace MaxPractice
             // disconnected with /tapyoyo on left an entry behind for the life of the server.
             LastTouchedPuck.Remove(steamId);
             PlayerPassSettings.Remove(steamId);
+            PlayerPassSpeed.Remove(steamId);
             PracticeHelpers.ClearShooter(steamId);
             PlayerTapPassSettings.Remove(steamId);
             TapSpawnPlayers.Remove(steamId);
@@ -1095,6 +1191,7 @@ namespace MaxPractice
             {
                 LastTouchedPuck.Remove(clientId);
                 PlayerPassSettings.Remove(clientId);
+                PlayerPassSpeed.Remove(clientId);
                 PlayerTapPassSettings.Remove(clientId);
                 TapSpawnPlayers.Remove(clientId);
                 TapYoyoPlayers.Remove(clientId);

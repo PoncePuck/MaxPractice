@@ -15,6 +15,11 @@ namespace MaxPractice
         // Command keybinds stored as "command:key" pairs
         // e.g., "/spawnpuck:G", "/backpass:H", "/pop:P"
         public List<string> commandBinds = new List<string>();
+
+        // The pass speed picked on the F3 menu's stepper, in m/s. Lives with the binds
+        // because it is the same kind of thing: this player's own setting, on their own
+        // machine. A file written before this existed has no such key and reads as normal.
+        public float passSpeed = PracticeConstants.PassSpeedNormal;
     }
 
     public static class MaxPracticeKeybindManager
@@ -94,6 +99,7 @@ namespace MaxPractice
                     Config = JsonUtility.FromJson<MaxPracticeKeybindConfig>(File.ReadAllText(BindsPath)) ?? new MaxPracticeKeybindConfig();
                 if (Config == null) Config = new MaxPracticeKeybindConfig();
                 if (Config.commandBinds == null) Config.commandBinds = new List<string>();
+                Config.passSpeed = SanitizePassSpeed(Config.passSpeed);
 
                 // As the menu would write them today, which is also how it shows them.
                 for (int i = 0; i < Config.commandBinds.Count; i++)
@@ -107,6 +113,21 @@ namespace MaxPractice
                 Debug.LogError($"[MaxPractice] Failed to load keybind config: {e}");
                 Config = new MaxPracticeKeybindConfig();
             }
+        }
+
+        /// <summary>
+        /// A stored pass speed as the menu may use it. Anything that is not a speed the
+        /// menu could have written - a missing key that came back as 0, a hand-edited
+        /// value out of range, NaN - reads as normal rather than being pulled to the
+        /// nearest limit, so a damaged file gives the default and not the slowest pass.
+        /// </summary>
+        public static float SanitizePassSpeed(float stored)
+        {
+            if (float.IsNaN(stored)
+                || stored < PracticeConstants.PassSpeedMin
+                || stored > PracticeConstants.PassSpeedHardMax)
+                return PracticeConstants.PassSpeedNormal;
+            return stored;
         }
 
         public static void SaveConfig()
