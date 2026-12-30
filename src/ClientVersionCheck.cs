@@ -38,7 +38,7 @@ namespace MaxPractice
         /// Bump on every Workshop upload. The number only has to increase - the server
         /// compares it against its own, so what it counts is unimportant.
         /// </summary>
-        internal const int Build = 1;
+        internal const int Build = 2;
 
         private const string MessageName = "MaxPractice/ClientVersion";
 
@@ -150,6 +150,7 @@ namespace MaxPractice
             {
                 ulong clientId = connected[i];
                 if (nm.IsHost && clientId == nm.LocalClientId) continue;   // that is us
+                if (IsNotAPerson(clientId)) continue;
 
                 if (!_firstSeen.ContainsKey(clientId))
                 {
@@ -167,6 +168,19 @@ namespace MaxPractice
 
                 Notify(clientId, _reportedBuild.ContainsKey(clientId), theirBuild);
             }
+        }
+
+        /// <summary>
+        /// AI goalies, traffic and bots sit in ConnectedClientsIds next to everyone else, but
+        /// have no mod that could ever report in. Every one of them was sent the notice, and
+        /// logged as an outdated client, soon after it spawned.
+        /// </summary>
+        private static bool IsNotAPerson(ulong clientId)
+        {
+            if (FakePlayerDetector.IsAnyFakeClientId(clientId)) return true;
+
+            Player player = Game.Players?.GetPlayerByClientId(clientId);
+            return player != null && player.IsBot;
         }
 
         private static void Notify(ulong clientId, bool spoke, int theirBuild)

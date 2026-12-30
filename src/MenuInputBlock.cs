@@ -74,6 +74,9 @@ namespace MaxPractice
         /// </summary>
         public override bool BlocksGameInput => MaxPracticeUI.MenuOwnsKeyboard;
 
+        /// <summary>The game darkens the rink behind its own windows. Have it do the same behind the panel.</summary>
+        public override bool DimsScene => MaxPracticeUI.MenuOwnsKeyboard;
+
         /// <summary>
         /// Esc with the panel up belongs to the panel. Returning true stops UINavigator
         /// from also opening the pause menu behind it. The panel does its own closing (or

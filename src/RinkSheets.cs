@@ -176,6 +176,9 @@ namespace MaxPractice
             return bestDistance <= SheetClaimRadius * SheetClaimRadius ? best : 0;
         }
 
+        /// <summary>Whether two positions are on the same rink.</summary>
+        internal static bool OnSameSheet(Vector3 a, Vector3 b) => SheetIndexAt(a) == SheetIndexAt(b);
+
         private static float SeparationDistanceSqr(Vector3 position, Vector3 origin)
         {
             float total = 0f;
@@ -418,6 +421,7 @@ namespace MaxPractice
             // someone mid-respawn - and dropping a player into the void is a far worse
             // failure than tearing down a sheet a moment late.
             EvacuateSheet(index);
+            ClearSheet(index);
 
             if (_serverRoots.TryGetValue(index, out GameObject root))
             {
@@ -462,6 +466,29 @@ namespace MaxPractice
                 PracticeHelpers.SendChatMessage(null,
                     "<size=70%>That practice rink was empty, so it came down. You're back on the main rink.</size>",
                     clientId);
+            }
+        }
+
+        /// <summary>
+        /// Take away whatever is still on a sheet that is about to come down. It cannot stay:
+        /// cones, nets and traffic would hang where the ice was, still counting against their
+        /// owners' limits, and loose pucks would fall for ever.
+        /// </summary>
+        private static void ClearSheet(int index)
+        {
+            var nm = NetworkManager.Singleton;
+            if (nm == null || !nm.IsServer) return;
+
+            // Props first: they are pucks too, and need their own bookkeeping.
+            PlayerProps.RemoveAllOnSheet(index);
+            SkaterAI.ClearTrafficOnSheet(index);
+
+            var pucks = Game.Pucks;
+            if (pucks == null) return;
+            foreach (Puck puck in pucks.GetPucks(true).ToArray())
+            {
+                if (puck != null && SheetIndexAt(puck.transform.position) == index)
+                    pucks.Server_DespawnPuck(puck);
             }
         }
 

@@ -86,6 +86,13 @@ namespace MaxPractice
                     stickOffsetFromBody = Quaternion.Inverse(bodyRot) * (stickPos - bodyPos);
                     stickRotOffset = Quaternion.Inverse(bodyRot) * stickRot;
                 }
+
+                // Kept as if skated on the arena rink, so the clip can be played on any other
+                // (PlaybackRecording) and does not depend on a practice rink still being up.
+                Vector3 rink = RinkSheets.OriginForPosition(bodyPos);
+                bodyPos -= rink;
+                stickPos -= rink;
+
                 if (player.PlayerInput != null)
                 {
                     try { bladeAngle = player.PlayerInput.BladeAngleInput.ServerValue; } catch (Exception) { }
@@ -1066,39 +1073,52 @@ namespace MaxPractice
             Vector3 spawnPos, Quaternion spawnRot, Vector3 stickOffsetFromBody, Quaternion stickRotOffset, sbyte bladeAngle, bool hasStickData,
             SkaterRecording recording, bool hasRecording)
         {
-            // 5 second delay
+            // The rink they asked on. A recording is played there, wherever it was made.
+            Vector3 rink = RinkSheets.OriginForPosition(spawnPos);
+
+            // Use first frame position if we have a recording
+            if (hasRecording && recording != null && recording.Frames.Count > 0)
+            {
+                var firstFrame = recording.Frames[0];
+                spawnPos = firstFrame.BodyPosition + rink;
+                spawnPos.y = MaxPractice.RinkSheets.IceHeightAt(spawnPos, 0f);
+                spawnRot = firstFrame.BodyRotation;
+            }
+
+            var teamList = isRedTeam ? RedAISkaters : BlueAISkaters;
+            var queued = new object();
+            _queuedTraffic[queued] = (senderSteam, RinkSheets.SheetIndexAt(spawnPos));
+
+            // 3 second delay
             yield return new WaitForSeconds(3f);
 
-            // Warmup can end inside those three seconds - /traffic typed as the clock runs
-            // out lands the dummy in the faceoff. Worse, PracticeManager.CleanupWarmupFeatures
-            // has already run by then, so nothing sweeps it back up and a fake skater plays
-            // out the period. The command's own gate can't cover this; only re-asking can.
-            if (!PracticeHelpers.IsWarmup)
+            // And then for as long as someone is on the spot. Whoever typed /traffic and stood
+            // still had the dummy appear inside them, and the physics threw them down the rink.
+            string refusal;
+            bool told = false;
+            float giveUp = Time.time + TrafficPatience;
+            while ((refusal = TrafficRefusal(queued, spawningPlayer, teamList)) == null && SomeoneStandsAt(spawnPos))
             {
-                PracticeHelpers.SendChatMessage(ui,
-                    "<size=70%>Warmup ended before the traffic dummy spawned.</size>", clientId);
+                if (Time.time >= giveUp)
+                {
+                    refusal = "The traffic dummy didn't spawn: its spot never cleared.";
+                    break;
+                }
+                if (!told)
+                {
+                    told = true;
+                    PracticeHelpers.SendChatMessage(ui, "<size=70%>Traffic spawns as soon as its spot is clear.</size>", clientId);
+                }
+                yield return null;
+            }
+
+            _queuedTraffic.Remove(queued);
+            if (refusal != null)
+            {
+                if (refusal.Length > 0) PracticeHelpers.SendChatMessage(ui, "<size=70%>" + refusal + "</size>", clientId);
                 yield break;
             }
 
-            var playerManager = Game.Players;
-            if (playerManager == null) yield break;
-            
-            var teamList = isRedTeam ? RedAISkaters : BlueAISkaters;
-            
-            // Re-check limit after delay using config
-            int maxPerTeam = MaxPractice.ConfigManager.Config.TrafficPerPlayer;
-            // TrafficPerPlayer is enforced per TEAM, not per player, and the caller has
-            // already replied "Traffic spawn queued". Bailing silently left the second
-            // player on a team waiting three seconds for a dummy that was never coming,
-            // with no explanation and a /cleartraffic that then reported zero.
-            if (teamList.Count >= maxPerTeam)
-            {
-                PracticeHelpers.SendChatMessage(ui,
-                    $"<size=70%>Traffic limit reached for this team ({teamList.Count}/{maxPerTeam}). The limit is " +
-                    "shared, so someone else's dummy is already using the slot.</size>", clientId);
-                yield break;
-            }
-            
             // Get unique traffic number (persists across clears for consistent naming)
             int uniqueTrafficNum = _nextTrafficNumber++;
             
@@ -1130,15 +1150,6 @@ namespace MaxPractice
                     $"Traffic{uniqueTrafficNum}",
                     70 + (uniqueTrafficNum % 30));
                 if (trafficPlayer == null) throw new InvalidOperationException("the game did not answer the spawn request");
-                
-                // Use first frame position if we have a recording
-                if (hasRecording && recording != null && recording.Frames.Count > 0)
-                {
-                    var firstFrame = recording.Frames[0];
-                    spawnPos = firstFrame.BodyPosition;
-                    spawnPos.y = MaxPractice.RinkSheets.IceHeightAt(spawnPos, 0f);
-                    spawnRot = firstFrame.BodyRotation;
-                }
                 
                 trafficPlayer.Server_SpawnCharacter(spawnPos, spawnRot, PlayerRole.Attacker);
                 
@@ -1173,7 +1184,7 @@ namespace MaxPractice
                 var gameMgr = Game.GameManager;
                 if (gameMgr != null)
                 {
-                    var playbackCoroutine = gameMgr.StartCoroutine(PlaybackRecording(trafficPlayer, recording));
+                    var playbackCoroutine = gameMgr.StartCoroutine(PlaybackRecording(trafficPlayer, recording, rink));
                     PlaybackCoroutines[trafficPlayer] = playbackCoroutine;
                 }
                 
@@ -1189,6 +1200,62 @@ namespace MaxPractice
                 
                 PracticeHelpers.SendChatMessage(ui, $"<size=70%><color=#00FF00FF>Traffic{uniqueTrafficNum} spawned (static)! Use /cleartraffic{uniqueTrafficNum} to remove.</color></size>", clientId);
             }
+        }
+
+        /// <summary>How far from its spot everyone has to be for a dummy to appear there, and how many seconds it waits for that.</summary>
+        private const float TrafficClearance = 1.5f, TrafficPatience = 10f;
+
+        /// <summary>
+        /// Dummies that were asked for and have not come yet: who asked, and the rink they are
+        /// for. Clearing traffic takes them off this list, and then they stay away.
+        /// </summary>
+        private static readonly Dictionary<object, (ulong Owner, int Sheet)> _queuedTraffic = new Dictionary<object, (ulong Owner, int Sheet)>();
+
+        private static void ForgetQueuedTraffic(Func<(ulong Owner, int Sheet), bool> which)
+        {
+            foreach (var queued in _queuedTraffic.Where(q => which(q.Value)).ToArray())
+                _queuedTraffic.Remove(queued.Key);
+        }
+
+        /// <summary>
+        /// Why a dummy that was asked for cannot come after all: what to tell the player, or an
+        /// empty string when there is nothing to tell. Null while it still can.
+        /// </summary>
+        private static string TrafficRefusal(object queued, Player owner, List<Player> teamList)
+        {
+            if (owner == null) return string.Empty;   // they left
+
+            // Warmup can end while the dummy is on its way - /traffic typed as the clock runs
+            // out lands the dummy in the faceoff. Worse, PracticeManager.CleanupWarmupFeatures
+            // has already run by then, so nothing sweeps it back up and a fake skater plays
+            // out the period. The command's own gate can't cover this; only re-asking can.
+            if (!PracticeHelpers.IsWarmup) return "Warmup ended before the traffic dummy spawned.";
+
+            if (!_queuedTraffic.ContainsKey(queued)) return string.Empty;   // they cleared it
+
+            // TrafficPerPlayer is enforced per TEAM, not per player, and the caller has
+            // already replied "Traffic spawn queued". Bailing silently left the second
+            // player on a team waiting three seconds for a dummy that was never coming,
+            // with no explanation and a /cleartraffic that then reported zero.
+            int maxPerTeam = MaxPractice.ConfigManager.Config.TrafficPerPlayer;
+            if (teamList.Count >= maxPerTeam)
+                return $"Traffic limit reached for this team ({teamList.Count}/{maxPerTeam}). The limit is " +
+                       "shared, so someone else's dummy is already using the slot.";
+            return null;
+        }
+
+        private static bool SomeoneStandsAt(Vector3 spot)
+        {
+            foreach (Player player in Game.Players.GetPlayersUnfiltered())
+            {
+                PlayerBody body = player != null ? player.PlayerBody : null;
+                if (body == null) continue;
+                Vector3 away = body.transform.position - spot;
+                bool sameRink = Mathf.Abs(away.y) < 5f;   // the rinks are stacked
+                away.y = 0f;
+                if (sameRink && away.sqrMagnitude < TrafficClearance * TrafficClearance) return true;
+            }
+            return false;
         }
 
         /// <summary>
@@ -1394,7 +1461,8 @@ namespace MaxPractice
         /// the same instance simply restarts the wait.</summary>
         private static readonly WaitForSeconds playbackFrameWait = new WaitForSeconds(0.033f);
 
-        public static IEnumerator PlaybackRecording(Player trafficPlayer, SkaterRecording recording)
+        /// <param name="rink">Origin of the rink to play it on.</param>
+        public static IEnumerator PlaybackRecording(Player trafficPlayer, SkaterRecording recording, Vector3 rink)
         {
             yield return null;
             
@@ -1467,7 +1535,7 @@ namespace MaxPractice
                     float elapsedTime = Time.time - playbackStartTime;
                     SkaterFrame frame = recording.GetFrameAtTime(elapsedTime);
                     
-                    Vector3 bodyWorldPos = frame.BodyPosition;
+                    Vector3 bodyWorldPos = frame.BodyPosition + rink;
                     Quaternion bodyWorldRot = frame.BodyRotation;
                     
                     if (trafficPlayer.PlayerBody != null)
@@ -1652,6 +1720,7 @@ namespace MaxPractice
             try
             {
                 var gameMgr = Game.GameManager;
+                _queuedTraffic.Clear();
                 
                 // Stop playback coroutines
                 foreach (var kvp in PlaybackCoroutines.ToArray())
@@ -1757,6 +1826,8 @@ namespace MaxPractice
         /// </summary>
         public static int ClearOwnedTraffic(ulong steamId)
         {
+            ForgetQueuedTraffic(q => q.Owner == steamId);
+
             if (!MaxPracticePlugin.PlayerOwnedTraffic.TryGetValue(steamId, out var ownedTraffic))
                 return 0;
 
@@ -1793,6 +1864,19 @@ namespace MaxPractice
             ownedTraffic.Clear();
             MaxPracticePlugin.PlayerOwnedTraffic.Remove(steamId);
             return cleared;
+        }
+
+        /// <summary>Despawn every traffic dummy on one rink, which is coming down (RinkSheets.Close).</summary>
+        internal static void ClearTrafficOnSheet(int sheet)
+        {
+            ForgetQueuedTraffic(q => q.Sheet == sheet);
+
+            foreach (KeyValuePair<int, Player> traffic in TrafficByNumber.ToArray())
+            {
+                PlayerBody body = traffic.Value != null ? traffic.Value.PlayerBody : null;
+                if (body != null && RinkSheets.SheetIndexAt(body.transform.position) == sheet)
+                    ClearTrafficByNumber(traffic.Key);
+            }
         }
 
         /// <summary>
