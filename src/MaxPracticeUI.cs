@@ -1,18 +1,21 @@
 ﻿// MaxPracticeUI.cs - F3 practice menu.
 //
-// Styled to match Ponce Arena's panel so a server running both doesn't feel like
-// two different mods: same centred modal geometry, same palette, same section /
-// row / tab construction, same game-font enforcement.
+// Looks like one of the game's own windows: its glass (Glass.cs), square corners, its font, text
+// sizes and keycaps, tabs and buttons that go white under the pointer, and the game's own dimming
+// and fade behind it. What is open, on or bound is in the mod's red. It keeps to its own layout: a
+// centred panel with a title and search on top, four tabs, a scrolling list of sections, and two
+// buttons underneath. The Prop Wheel tab is in MaxPracticeUI.Wheel.cs.
 //
 // Opens on F3. The old PonceMods.Shared.ModMenuHub registration is gone - this
 // panel is the only way in, so it owns its own cursor and player-input handling.
 //
 // Content is organised by what you're trying to do rather than by mechanism: each
-// command is a fixed row carrying its own description and its own bind slots, so
+// command is a fixed row carrying its own description and its own keys, so
 // the separate "Help" tab that used to restate the same list is no longer needed.
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UIElements;
@@ -20,32 +23,18 @@ using UITK = UnityEngine.UIElements;
 
 namespace MaxPractice
 {
-    public class MaxPracticeUI : MonoBehaviour
+    public partial class MaxPracticeUI : MonoBehaviour
     {
-        // ------------------------------------------------------------------
-        // Design system - values lifted from Ponce Arena's panel
-        // ------------------------------------------------------------------
+        // The game's window spacing: 16 inside an edge, 8 between things.
+        private const float Pad = 16f, Gap = 8f;
 
-        private static readonly Color PanelBg = new Color32(20, 20, 24, 245);
-        private static readonly Color PanelBorder = new Color32(48, 48, 56, 255);
-        private static readonly Color SectionBg = new Color32(26, 26, 32, 255);
-        private static readonly Color SectionBorder = new Color32(38, 38, 46, 255);
-        private static readonly Color RowBg = new Color32(34, 34, 40, 255);
-        private static readonly Color RowBgHover = new Color32(44, 44, 52, 255);
-        private static readonly Color ButtonBg = new Color32(48, 48, 56, 255);
-        private static readonly Color TabActiveBg = new Color32(34, 34, 40, 255);
-        private static readonly Color TabInactiveBg = new Color32(24, 24, 30, 255);
-        private static readonly Color Backdrop = new Color32(0, 0, 0, 140);
-        private static readonly Color Accent = new Color32(220, 80, 80, 255);
-        private static readonly Color AccentDim = new Color32(146, 53, 53, 255);
-        private static readonly Color Danger = new Color32(220, 80, 80, 255);
-        private static readonly Color TextPrimary = new Color32(240, 240, 245, 255);
-        private static readonly Color TextMuted = new Color32(155, 155, 165, 255);
-        private static readonly Color TextDim = new Color32(110, 110, 120, 255);
-        private static readonly Color CaptureBg = new Color32(100, 80, 40, 255);
+        /// <summary>How much of a switched-off button shows.</summary>
+        private const float Off = 0.5f;
 
-        private const float ROW_RADIUS = 6f;
-        private const float BTN_RADIUS = 5f;
+        /// <summary>A row in the Binds list with the pointer on it: enough to follow it across to its buttons.</summary>
+        private static readonly Color FilmLifted = new Color(1f, 1f, 1f, 0.14f);
+
+        private const string CoffeePage = "https://buymeacoffee.com/amikiir";
 
         // ------------------------------------------------------------------
         // Command catalogue
@@ -57,6 +46,7 @@ namespace MaxPractice
             public string Command;
             public string Detail;
             public Func<bool> ServerEnabled;   // null = the server can't switch it off
+            public bool HasPassSpeed;          // carries the pass speed stepper
         }
 
         private sealed class CmdGroup
@@ -78,7 +68,7 @@ namespace MaxPractice
                 {
                     new CmdDef { Name = "Spawn puck", Command = "/s", Detail = "Spawn a puck above your stick.", ServerEnabled = () => Cfg.EnableSpawnPuck },
                     new CmdDef { Name = "Backpass", Command = "/backpass", Detail = "Spawn a puck behind you that passes onto your stick.", ServerEnabled = () => Cfg.EnableBackpass },
-                    new CmdDef { Name = "Pass", Command = "/pass", Detail = "Set a pass position with your blade. A puck shooter appears there and feeds you. Run again to fire one.", ServerEnabled = () => Cfg.EnablePass },
+                    new CmdDef { Name = "Pass", Command = "/pass", Detail = "Set a pass position with your blade. A puck shooter appears there and feeds you. Run again to fire one. Passes come at the speed set here.", ServerEnabled = () => Cfg.EnablePass, HasPassSpeed = true },
                     new CmdDef { Name = "Clear pass", Command = "/unpass", Detail = "Forget the pass position and remove the shooter.", ServerEnabled = () => Cfg.EnablePass },
                     new CmdDef { Name = "Pop", Command = "/pop", Detail = "Pop the last puck you touched straight up.", ServerEnabled = () => Cfg.EnablePop },
                 }
@@ -101,7 +91,7 @@ namespace MaxPractice
                 Subtitle = "A net to shoot at, one per player.",
                 Items = new[]
                 {
-                    new CmdDef { Name = "Mini net", Command = "/mininet", Detail = "Drop a small net ahead of you. It swallows any puck you put in it, so the ice stays clear.", ServerEnabled = () => Cfg.EnableMiniNet },
+                    new CmdDef { Name = "Mini net", Command = "/mininet", Detail = "Drop a small net ahead of you to shoot at. Run it again to move it.", ServerEnabled = () => Cfg.EnableMiniNet },
                     new CmdDef { Name = "Clear mini net", Command = "/clearmininet", Detail = "Take your net away.", ServerEnabled = () => Cfg.EnableMiniNet },
                 }
             },
@@ -162,7 +152,7 @@ namespace MaxPractice
                 Subtitle = "Tap your stick on the ice three times to fire these. Handy when you can't reach the keyboard.",
                 Items = new[]
                 {
-                    new CmdDef { Name = "Tap to pass", Command = "/tappass", Detail = "Pass from your saved pass position.", ServerEnabled = () => Cfg.EnableTapCommands },
+                    new CmdDef { Name = "Tap to pass", Command = "/tappass", Detail = "Pass from your saved pass position, at your pass speed.", ServerEnabled = () => Cfg.EnableTapCommands },
                     new CmdDef { Name = "Tap to spawn", Command = "/tapspawn", Detail = "Spawn a puck above your stick.", ServerEnabled = () => Cfg.EnableTapCommands },
                     new CmdDef { Name = "Tap to yoyo", Command = "/tapyoyo", Detail = "Yoyo-return the last puck you shot.", ServerEnabled = () => Cfg.EnableTapCommands },
                     new CmdDef { Name = "Tap to backpass", Command = "/tapbackpass", Detail = "Backpass to yourself.", ServerEnabled = () => Cfg.EnableTapCommands },
@@ -186,7 +176,7 @@ namespace MaxPractice
         // State
         // ------------------------------------------------------------------
 
-        private enum UiTab { Actions, Commands, Server }
+        private enum UiTab { Actions, Commands, Wheel, Server }
 
         // The game UI root the panel was built under. UIManager replaces it when the UI
         // reloads, which orphans everything we added to the old one.
@@ -196,20 +186,21 @@ namespace MaxPractice
         private UITK.ScrollView _actionsBody;
         private UITK.ScrollView _commandsBody;
         private UITK.ScrollView _serverBody;
-        private UITK.Button _tabActions;
-        private UITK.Button _tabCommands;
-        private UITK.Button _tabServer;
         private UITK.VisualElement _captureOverlay;
+        private UITK.Label _captureTitle;
         private UITK.Label _captureLabel;
+        private UITK.VisualElement _captureKeys;
+        private UITK.Button _clearBinds, _resetWheel;
 
         private UiTab _activeTab = UiTab.Actions;
 
-        /// <summary>An Actions-tab button and the label showing its current bind.</summary>
+        /// <summary>An Actions-tab button, and the line in it that shows its keys, or its command without any.</summary>
         private sealed class ActionTile
         {
             public string Command;
             public UITK.Button Button;
-            public UITK.Label Chord;
+            public UITK.VisualElement Line;
+            public Face Face;
         }
 
         private readonly List<ActionTile> _actionTiles = new List<ActionTile>();
@@ -217,9 +208,8 @@ namespace MaxPractice
         // ------------------------------------------------------------------
         // Search
         //
-        // Same shape as the one in CompetitiveAdjustments' panel: a field under the tabs,
-        // every row tagged with the text it can be found by, and a filter pass that hides
-        // rows, then hides any section left with nothing in it.
+        // A field in the header, every row tagged with the text it can be found by, and a
+        // filter pass that hides rows, then hides any section left with nothing in it.
         //
         // The index is rebuilt with the bodies on every open (ShowUI clears it first), so it
         // never holds a VisualElement from a previous visit.
@@ -236,6 +226,9 @@ namespace MaxPractice
 
         /// <summary>Intro blurbs - hidden while a query is active so results are not buried.</summary>
         private readonly List<UITK.VisualElement> _searchChrome = new List<UITK.VisualElement>();
+
+        /// <summary>One line in each body, shown when a query finds nothing there.</summary>
+        private readonly List<UITK.VisualElement> _searchMisses = new List<UITK.VisualElement>();
 
         // Reused by the filter pass so a keystroke does not allocate.
         private readonly HashSet<UITK.VisualElement> _sectionsWithMatch = new HashSet<UITK.VisualElement>();
@@ -263,6 +256,7 @@ namespace MaxPractice
 
         private bool _isCapturing;
         private UITK.Button _captureButton;
+        private Face _captureFace;
         private Action<string> _captureCommit;
         private bool _captureStarted;
         private float _captureWindowEnd;
@@ -270,11 +264,48 @@ namespace MaxPractice
         private int _captureBestWeight;
         private MaxPracticeKeybindManager.KeyChord _captureBestChord;
 
-        // Bind chip strips, keyed by command, so a rebind only redraws its own row.
-        private readonly Dictionary<string, UITK.VisualElement> _bindStrips =
-            new Dictionary<string, UITK.VisualElement>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>What a rebind changes on a row of the Binds tab.</summary>
+        private sealed class BindRow
+        {
+            public string Command;
+            public UITK.VisualElement Keys;
+            public UITK.Button Clear;
+        }
 
-        private static Font _uiFont;
+        private readonly List<BindRow> _bindRows = new List<BindRow>();
+
+        // ------------------------------------------------------------------
+        // Pass speed
+        //
+        // The stepper on the Actions and Binds tabs. The value is this player's own and is
+        // saved with their binds; the server only learns it by being sent "/pass <speed>",
+        // which sets the speed and does nothing else.
+        //
+        // Two things keep the menu and the server telling the same story:
+        //
+        //   A change is sent a moment after the last click rather than on each one, so
+        //   stepping from 22 to 30 is one command and one line of chat, not eight.
+        //
+        //   The server forgets the speed when the player disconnects, and a server joined
+        //   later never heard it. So the menu remembers whether THIS connection has been
+        //   told, and if not, sends the speed just ahead of the first pass command it is
+        //   asked to send. Not while the value is normal: that is what a server starts
+        //   everyone on, so there is nothing to say, and a player who has never touched
+        //   the stepper sends nothing they did not ask for.
+        // ------------------------------------------------------------------
+        private sealed class PassSpeedStepper
+        {
+            public UITK.Label Value;
+            public UITK.Button Minus;
+            public UITK.Button Plus;
+        }
+
+        private readonly List<PassSpeedStepper> _passSteppers = new List<PassSpeedStepper>();
+
+        private const float PassSpeedSendDelay = 0.6f;
+        private bool _passSpeedSendPending;
+        private float _passSpeedSendAt;
+        private bool _passSpeedSynced;
 
         // ------------------------------------------------------------------
         // Lifecycle
@@ -293,12 +324,22 @@ namespace MaxPractice
             // panel on screen to explain why.
             MenuOwnsKeyboard = false;
 
+            // A stepper change still waiting out its delay is at least kept on disk. It is
+            // not sent: there may be no session left to send it to, and the next one is told
+            // before its first pass either way.
+            if (_passSpeedSendPending)
+            {
+                _passSpeedSendPending = false;
+                try { MaxPracticeKeybindManager.SaveConfig(); } catch { }
+            }
+
             // No-op when the game owns the cursor (see ShowUI): with MenuOwnsKeyboard
             // cleared, MenuInputBlock stops capturing and the game recomputes on its own.
             RestoreCursor();
 
             if (_backdrop != null) _backdrop.RemoveFromHierarchy();
             if (_panel != null) _panel.RemoveFromHierarchy();
+            if (_captureOverlay != null) _captureOverlay.RemoveFromHierarchy();
         }
 
         public void ToggleUI()
@@ -334,22 +375,30 @@ namespace MaxPractice
             // enabled/disabled state is baked into the rows and tiles.
             //
             // The search index points at the elements those rebuilds are about to throw
-            // away, so it has to be dropped first. The three builders below refill it.
+            // away, so it has to be dropped first. The builders below refill it.
             ResetSearchIndex();
+            _passSteppers.Clear();
             BuildActionsBody();
             BuildCommandsBody();
+            BuildWheelBody();
             BuildServerBody();
             RefreshBinds();
+            RefreshPassSteppers();
 
             // The query survives between visits (the field keeps its text - CreateUI runs
             // once), so the rebuilt rows have to be put through it again or an open panel
             // would show everything while the field still reads as filtered.
             ApplySearchFilter();
 
+            foreach (Face face in _lasting) face.Reset();
+
+            // The game darkens the rink behind the panel, as it does behind its own windows, for
+            // as long as MenuInputBlock says so. Without that view the backdrop does it.
+            _backdrop.style.backgroundColor = MenuInputBlock.IsAttached ? Color.clear : new Color(0f, 0f, 0f, 0.6f);
             _backdrop.style.display = UITK.DisplayStyle.Flex;
-            _panel.style.display = UITK.DisplayStyle.Flex;
             _backdrop.BringToFront();
             _panel.BringToFront();
+            SetPanelShown(true);
             _isVisible = true;
             MenuOwnsKeyboard = true;
 
@@ -363,9 +412,13 @@ namespace MaxPractice
         {
             if (_panel == null) return;
             if (_isCapturing) CancelCapture();
+            CancelDrag();
+
+            // Closing the menu is as good as the delay running out.
+            FlushPassSpeed();
 
             _backdrop.style.display = UITK.DisplayStyle.None;
-            _panel.style.display = UITK.DisplayStyle.None;
+            SetPanelShown(false);
             _isVisible = false;
             MenuOwnsKeyboard = false;
 
@@ -395,10 +448,14 @@ namespace MaxPractice
 
             try { _backdrop?.RemoveFromHierarchy(); } catch { }
             try { _panel.RemoveFromHierarchy(); } catch { }
+            try { _captureOverlay?.RemoveFromHierarchy(); } catch { }
             _backdrop = null;
             _panel = null;
+            _captureOverlay = null;
+            _fade = null;
             _root = null;
-            _bindStrips.Clear();
+            _bindRows.Clear();
+            ForgetWheelRows();
         }
 
         private void RestoreCursor()
@@ -411,6 +468,8 @@ namespace MaxPractice
 
         private void Update()
         {
+            TickPassSpeed();
+
             if (!_isVisible && !_isCapturing)
             {
                 ProcessKeybindInputs();
@@ -430,11 +489,14 @@ namespace MaxPractice
             if (_panel == null || _panel.panel == null)
             {
                 if (_isCapturing) CancelCapture();
+                CancelDrag();
                 _isVisible = false;
                 MenuOwnsKeyboard = false;
                 RestoreCursor();
                 return;
             }
+
+            UpdateWheelTab();
 
             var kb = Keyboard.current;
             if (kb == null && !_isCapturing) return;
@@ -454,10 +516,11 @@ namespace MaxPractice
                         _captureStarted = true;
                         _captureWindowEnd = Time.unscaledTime + 1.0f;
                         if (_captureLabel != null)
-                            _captureLabel.text = "Release to confirm";
+                            _captureLabel.text = CaptureRelease;
                     }
                 }
-                else
+
+                if (_captureStarted)   // from the very frame the key went down: a tap can be over by the next
                 {
                     var chord = SnapshotCurrentChord();
                     bool any = (chord.Keys != null && chord.Keys.Length > 0) || chord.Ctrl || chord.Shift || chord.Alt;
@@ -469,8 +532,7 @@ namespace MaxPractice
                             _captureBestChord = chord;
                             _captureBestWeight = w;
                             _captureLastBestAt = Time.unscaledTime;
-                            if (_captureLabel != null)
-                                _captureLabel.text = MaxPracticeKeybindManager.ChordToString(chord) + "  ·  release to confirm";
+                            ShowCaptured(chord);
                         }
                     }
 
@@ -479,18 +541,21 @@ namespace MaxPractice
                     // at -1, which the exit test below requires to be >= 0. The capture then sat
                     // there re-snapshotting every frame, showing "Release to confirm" while
                     // nothing could ever confirm it, until the player found Escape. Re-arm when
-                    // the window closes with nothing usable, and say why.
-                    if (_captureBestWeight < 0 && Time.unscaledTime >= _captureWindowEnd)
+                    // it is let go, or the window closes, with nothing usable, and say why.
+                    bool allReleased = !HasAnyInputDown();
+                    if (_captureBestWeight < 0 && (allReleased || Time.unscaledTime >= _captureWindowEnd))
                     {
                         _captureStarted = false;
                         if (_captureLabel != null)
-                            _captureLabel.text = "That key can't be bound. Try another, or Esc to cancel.";
+                            _captureLabel.text = "That key can't be bound. Try another one.";
                         return;
                     }
 
-                    bool allReleased = !HasAnyInputDown();
+                    // A key settles it at once. A modifier on its own is left time for the key that
+                    // goes with it: Shift, then G, is two presses a moment apart.
                     if (_captureBestWeight >= 0 &&
-                        (allReleased || Time.unscaledTime >= _captureWindowEnd || Time.unscaledTime - _captureLastBestAt > 0.15f))
+                        (allReleased || Time.unscaledTime >= _captureWindowEnd ||
+                         (_captureBestChord.Keys.Length > 0 && Time.unscaledTime - _captureLastBestAt > 0.15f)))
                     {
                         FinishCapture(MaxPracticeKeybindManager.ChordToString(_captureBestChord));
                         return;
@@ -527,125 +592,96 @@ namespace MaxPractice
                 var root = uiMgr != null ? uiMgr.RootVisualElement : null;
                 if (root == null) return;
                 _root = root;
+                _lasting.Clear();
 
+                // Behind the panel: a click out here closes it. The darkening is the game's own
+                // (MenuInputBlock.DimsScene); see ShowUI for when it isn't there.
                 _backdrop = new UITK.VisualElement { name = "MaxPractice_Backdrop" };
-                _backdrop.style.position = UITK.Position.Absolute;
-                _backdrop.style.left = 0;
-                _backdrop.style.top = 0;
-                _backdrop.style.right = 0;
-                _backdrop.style.bottom = 0;
-                _backdrop.style.backgroundColor = new UITK.StyleColor(Backdrop);
+                Cover(_backdrop);
                 _backdrop.style.display = UITK.DisplayStyle.None;
-                _backdrop.pickingMode = UITK.PickingMode.Position;
                 _backdrop.RegisterCallback<UITK.PointerUpEvent>(_ => HideUI());
                 root.Add(_backdrop);
 
                 _panel = new UITK.VisualElement { name = "MaxPractice_Panel" };
+                Glass.Make(_panel);
                 var ps = _panel.style;
                 ps.position = UITK.Position.Absolute;
-                ps.left = new UITK.Length(50, UITK.LengthUnit.Percent);
-                ps.top = new UITK.Length(50, UITK.LengthUnit.Percent);
-                ps.translate = new UITK.Translate(
-                    new UITK.Length(-50, UITK.LengthUnit.Percent),
-                    new UITK.Length(-50, UITK.LengthUnit.Percent), 0f);
+                ps.left = UITK.Length.Percent(50f);
+                ps.top = UITK.Length.Percent(50f);
+                ps.translate = new UITK.Translate(UITK.Length.Percent(-50f), UITK.Length.Percent(-50f));
                 ps.width = Mathf.Clamp(Mathf.RoundToInt(Screen.width * 0.58f), 720, 1040);
-                ps.height = new UITK.Length(84, UITK.LengthUnit.Percent);
-                ps.minHeight = new UITK.Length(60, UITK.LengthUnit.Percent);
-                ps.maxHeight = new UITK.Length(78, UITK.LengthUnit.Percent);
-                ps.overflow = UITK.Overflow.Hidden;
+                ps.height = UITK.Length.Percent(78f);
                 ps.flexDirection = UITK.FlexDirection.Column;
-                ps.backgroundColor = new UITK.StyleColor(PanelBg);
-                ps.paddingLeft = 18;
-                ps.paddingRight = 18;
-                ps.paddingTop = 16;
-                ps.paddingBottom = 14;
-                SetRadius(_panel, 12f);
-                SetBorderWidth(_panel, 1f);
-                SetBorderColor(_panel, PanelBorder);
                 ps.display = UITK.DisplayStyle.None;
                 // Clicks inside the panel must not reach the backdrop's close handler.
                 _panel.RegisterCallback<UITK.PointerUpEvent>(e => e.StopPropagation());
                 root.Add(_panel);
 
-                // Title block and search share one row, bottom-aligned, the way
-                // CompetitiveAdjustments' header does it - the title column takes the slack
-                // and the search keeps its width on the right.
-                var headerRow = new UITK.VisualElement();
-                headerRow.style.flexDirection = UITK.FlexDirection.Row;
-                headerRow.style.alignItems = UITK.Align.FlexEnd;
-                headerRow.style.flexShrink = 0f;
-                _panel.Add(headerRow);
+                // Title block and search share one row, bottom-aligned: the title column takes
+                // the slack and the search keeps its width on the right.
+                var header = MakeHeader();
+                _panel.Add(header);
 
-                var headerCol = new UITK.VisualElement();
-                headerCol.style.flexDirection = UITK.FlexDirection.Column;
-                headerCol.style.flexGrow = 1f;
-                headerCol.style.flexShrink = 1f;
-                headerCol.style.minWidth = 0f;
-                headerRow.Add(headerCol);
-
-                var titleRow = new UITK.VisualElement();
-                titleRow.style.flexDirection = UITK.FlexDirection.Row;
-                titleRow.style.alignItems = UITK.Align.Center;
-                titleRow.style.marginBottom = 4;
-                titleRow.Add(Title("MAX", TextPrimary));
-                titleRow.Add(Title(" PRACTICE", Accent));
-                headerCol.Add(titleRow);
-
-                var subtitle = new UITK.Label("Practice tools  ·  F3 to toggle  ·  Esc to close");
-                subtitle.style.fontSize = 12;
-                subtitle.style.color = new UITK.StyleColor(TextMuted);
-                subtitle.style.marginBottom = 12;
-                ForceUIFont(subtitle);
-                headerCol.Add(subtitle);
-
-                var searchAside = BuildSearchBar();
-                searchAside.style.flexShrink = 0f;
-                searchAside.style.marginBottom = 12;
-                headerRow.Add(searchAside);
+                var titles = new UITK.VisualElement();
+                titles.style.flexGrow = 1f;
+                titles.style.flexShrink = 1f;
+                titles.style.minWidth = 0f;
+                titles.Add(MakeText("MAX PRACTICE", Glass.Heading, Glass.RedText));
+                titles.Add(MakeText("F3 to toggle  ·  Esc to close", Glass.Small, Glass.Muted));
+                header.Add(titles);
+                header.Add(BuildSearchBar());
 
                 var tabBar = new UITK.VisualElement();
                 tabBar.style.flexDirection = UITK.FlexDirection.Row;
+                tabBar.style.flexShrink = 0f;
+                tabBar.style.marginLeft = tabBar.style.marginRight = tabBar.style.marginTop = Pad;
                 _panel.Add(tabBar);
 
-                _tabActions = MakeTab("Actions", () => ShowTab(UiTab.Actions), () => _activeTab == UiTab.Actions);
-                _tabCommands = MakeTab("Binds", () => ShowTab(UiTab.Commands), () => _activeTab == UiTab.Commands);
-                _tabServer = MakeTab("Server", () => ShowTab(UiTab.Server), () => _activeTab == UiTab.Server);
-                _tabServer.style.marginRight = 0;
-                tabBar.Add(_tabActions);
-                tabBar.Add(_tabCommands);
-                tabBar.Add(_tabServer);
-
-
+                tabBar.Add(MakeTab("Actions", UiTab.Actions));
+                tabBar.Add(MakeTab("Binds", UiTab.Commands));
+                tabBar.Add(MakeTab("Prop wheel", UiTab.Wheel));
+                tabBar.Add(MakeTab("Server", UiTab.Server));
 
                 _actionsBody = MakeBody();
                 _commandsBody = MakeBody();
+                _wheelBody = MakeBody();
                 _serverBody = MakeBody();
                 _panel.Add(_actionsBody);
                 _panel.Add(_commandsBody);
+                _panel.Add(_wheelBody);
                 _panel.Add(_serverBody);
 
-                // The three bodies are deliberately left empty here. CreateUI has exactly one
+                // The bodies are deliberately left empty here. CreateUI has exactly one
                 // caller - ShowUI, immediately before it fills them itself so the rows pick up
                 // any config reloaded since the last visit - so building them here only ever
-                // produced a full set of rows, tiles and bind chips that were thrown away
-                // microseconds later on the very first F3 press.
+                // produced a full set of rows and tiles that were thrown away microseconds
+                // later on the very first F3 press.
 
                 var footer = new UITK.VisualElement();
                 footer.style.flexDirection = UITK.FlexDirection.Row;
-                footer.style.justifyContent = UITK.Justify.FlexEnd;
-                footer.style.marginTop = 12;
+                footer.style.flexShrink = 0f;
+                SetPadding(footer, Pad, Pad);
                 _panel.Add(footer);
 
-                footer.Add(MakeFooterButton("Clear all binds", () =>
+                // By itself on the left, the rest on the right.
+                UITK.Button coffee = MakeFooterButton("Coffee?", Glass.Film, true, () => Application.OpenURL(CoffeePage));
+                coffee.style.marginLeft = 0f;
+                coffee.style.marginRight = UITK.StyleKeyword.Auto;
+                footer.Add(coffee);
+
+                _clearBinds = MakeFooterButton("Clear all binds", Glass.Film, true, () =>
                 {
                     if (_isCapturing) CancelCapture();
                     MaxPracticeKeybindManager.Config.commandBinds.Clear();
                     MaxPracticeKeybindManager.SaveConfig();
                     RefreshBinds();
-                }));
-                footer.Add(MakeFooterButton("Close", HideUI));
+                });
+                _resetWheel = MakeFooterButton("Reset wheel", Glass.Film, true, ResetWheel);
+                footer.Add(_clearBinds);
+                footer.Add(_resetWheel);
+                footer.Add(MakeFooterButton("Close", Glass.Red, false, HideUI));
 
-                BuildCaptureOverlay();
+                BuildCaptureOverlay(root);
                 ShowTab(_activeTab);
             }
             catch (Exception e)
@@ -654,43 +690,49 @@ namespace MaxPractice
             }
         }
 
-        private void BuildCaptureOverlay()
+        /// <summary>
+        /// The window that listens for a key, over the panel and laid out like the game's own
+        /// rebind window. What it hangs in covers the whole screen, so nothing else can be
+        /// clicked while it listens - a mouse button may be the bind.
+        /// </summary>
+        private void BuildCaptureOverlay(UITK.VisualElement root)
         {
-            _captureOverlay = new UITK.VisualElement();
-            _captureOverlay.style.position = UITK.Position.Absolute;
-            _captureOverlay.style.left = 0;
-            _captureOverlay.style.top = 0;
-            _captureOverlay.style.right = 0;
-            _captureOverlay.style.bottom = 0;
-            _captureOverlay.style.backgroundColor = new UITK.StyleColor(new Color(0f, 0f, 0f, 0.82f));
+            _captureOverlay = new UITK.VisualElement { name = "MaxPractice_Capture" };
+            Cover(_captureOverlay);
             _captureOverlay.style.alignItems = UITK.Align.Center;
             _captureOverlay.style.justifyContent = UITK.Justify.Center;
+            _captureOverlay.style.backgroundColor = new Color(0f, 0f, 0f, 0.5f);   // the window is glass on glass without it
             _captureOverlay.style.display = UITK.DisplayStyle.None;
-            _captureOverlay.pickingMode = UITK.PickingMode.Position;
+            _captureOverlay.RegisterCallback<UITK.PointerUpEvent>(e => e.StopPropagation());
 
-            var heading = new UITK.Label("PRESS A KEY");
-            heading.style.fontSize = 28;
-            heading.style.color = new UITK.StyleColor(Accent);
-            heading.style.unityFontStyleAndWeight = FontStyle.Bold;
-            heading.style.letterSpacing = 3;
-            heading.style.marginBottom = 10;
-            ForceUIFont(heading);
-            _captureOverlay.Add(heading);
+            var window = new UITK.VisualElement();
+            Glass.Make(window);
+            window.style.width = 640;
+            _captureOverlay.Add(window);
 
-            _captureLabel = new UITK.Label("Press a key, or a modifier plus a key.");
-            _captureLabel.style.fontSize = 14;
-            _captureLabel.style.color = new UITK.StyleColor(TextMuted);
-            ForceUIFont(_captureLabel);
-            _captureOverlay.Add(_captureLabel);
+            var header = MakeHeader();
+            _captureTitle = MakeText(string.Empty, Glass.Heading, Glass.RedText);
+            header.Add(_captureTitle);
+            window.Add(header);
 
-            var hint = new UITK.Label("Esc to cancel");
-            hint.style.fontSize = 12;
-            hint.style.color = new UITK.StyleColor(TextDim);
-            hint.style.marginTop = 14;
-            ForceUIFont(hint);
-            _captureOverlay.Add(hint);
+            var content = new UITK.VisualElement();
+            content.style.alignItems = UITK.Align.Center;
+            SetPadding(content, Pad, 24f);
+            window.Add(content);
 
-            _panel.Add(_captureOverlay);
+            _captureLabel = MakeText(CapturePrompt, Glass.Body, Glass.Text);
+            content.Add(_captureLabel);
+
+            // The keys pressed so far. It keeps its height, so the window does not jump.
+            _captureKeys = new UITK.VisualElement();
+            _captureKeys.style.height = 40;
+            _captureKeys.style.flexDirection = UITK.FlexDirection.Row;
+            _captureKeys.style.alignItems = UITK.Align.Center;
+            content.Add(_captureKeys);
+
+            content.Add(MakeText("Esc to cancel", Glass.Small, Glass.Muted));
+
+            root.Add(_captureOverlay);
         }
 
         /// <summary>
@@ -706,8 +748,8 @@ namespace MaxPractice
             _actionTiles.Clear();
 
             AddBodyChrome(_actionsBody, Note(
-                "Click to run. Each button shows its bind, or the command if there isn't one; set binds " +
-                "on the Binds tab. The menu stays open, so you can lay a whole drill out in one go.", TextMuted));
+                "Click to run. Each button shows its key, or its command if it has none. " +
+                "The menu stays open, so you can set up a whole drill in one go."));
 
             foreach (var group in CATALOGUE)
             {
@@ -716,16 +758,33 @@ namespace MaxPractice
                 var grid = new UITK.VisualElement();
                 grid.style.flexDirection = UITK.FlexDirection.Row;
                 grid.style.flexWrap = UITK.Wrap.Wrap;
-                grid.style.marginBottom = 8;
+                grid.style.marginRight = -Gap;   // every tile carries a gap on its right
                 section.Add(grid);
 
+                // Five to a row at most, and more than five in two even rows.
+                int count = group.Items.Length;
+                int columns = count <= 5 ? count : (count + 1) / 2;
+
+                CmdDef speedDef = null;
                 foreach (var def in group.Items)
                 {
-                    var tile = MakeActionTile(def);
+                    var tile = MakeActionTile(def, columns);
                     grid.Add(tile);
                     // Findable by label, by the slash command it runs and by its description,
                     // so "cone", "/cones" and "stickhandling" all reach the same tile.
                     MarkSearchable(tile, section, def.Name, def.Command, def.Detail, group.Title);
+                    if (def.HasPassSpeed) speedDef = def;
+                }
+
+                // The pass speed sits under the tiles of the group Pass is in, on a row of
+                // its own: a tile is one click target, and a stepper inside one would fire
+                // the pass on every nudge.
+                if (speedDef != null)
+                {
+                    var speedRow = NewRow();
+                    speedRow.Add(MakePassSpeedStepper("PASS SPEED", IsOn(speedDef)));
+                    section.Add(speedRow);
+                    MarkSearchable(speedRow, section, "Pass speed", speedDef.Name, speedDef.Command, group.Title);
                 }
 
                 if (!string.IsNullOrEmpty(group.Footnote))
@@ -733,110 +792,131 @@ namespace MaxPractice
             }
         }
 
-        private UITK.VisualElement MakeActionTile(CmdDef def)
+        private UITK.VisualElement MakeActionTile(CmdDef def, int columns)
         {
-            bool enabled = true;
-            try { enabled = def.ServerEnabled == null || def.ServerEnabled(); }
-            catch { }
-
             var button = new UITK.Button();
-            button.style.height = 52;
+            Flatten(button);
+            button.style.height = 56;
             button.style.minWidth = 158;
             button.style.flexGrow = 1;
-            button.style.flexBasis = 158;
-            button.style.marginLeft = 0;
-            button.style.marginTop = 0;
-            button.style.marginRight = 8;
-            button.style.marginBottom = 8;
-            button.style.paddingLeft = 12;
-            button.style.paddingRight = 12;
-            button.style.paddingTop = 6;
-            button.style.paddingBottom = 6;
-            button.style.backgroundColor = new UITK.StyleColor(RowBg);
+            button.style.flexBasis = UITK.Length.Percent(100f / Mathf.Max(1, columns) - 2f);
+            button.style.marginRight = Gap;
+            button.style.marginBottom = Gap;
+            button.style.paddingLeft = button.style.paddingRight = 12;
+            button.style.flexDirection = UITK.FlexDirection.Column;
             button.style.alignItems = UITK.Align.FlexStart;
             button.style.justifyContent = UITK.Justify.Center;
-            SetRadius(button, ROW_RADIUS);
-            SetBorderWidth(button, 1f);
-            SetBorderColor(button, SectionBorder);
             button.focusable = false;
 
-            var name = new UITK.Label(def.Name);
-            name.style.fontSize = 14;
-            name.style.color = new UITK.StyleColor(enabled ? TextPrimary : TextDim);
-            name.style.unityFontStyleAndWeight = FontStyle.Bold;
-            name.style.whiteSpace = UITK.WhiteSpace.Normal;
-            ForceUIFont(name);
+            var name = MakeText(def.Name.ToUpperInvariant(), Glass.Small, Glass.Text);
+            var line = new UITK.VisualElement { pickingMode = UITK.PickingMode.Ignore };
+            line.style.flexDirection = UITK.FlexDirection.Row;
+            line.style.alignItems = UITK.Align.Center;
+            line.style.height = 22;   // a keycap's
+            line.style.maxWidth = UITK.Length.Percent(100f);
+            line.style.overflow = UITK.Overflow.Hidden;
+            line.RegisterCallback<UITK.GeometryChangedEvent>(_ => FitKeys(line));
             button.Add(name);
+            button.Add(line);
 
-            var chord = new UITK.Label(string.Empty);
-            chord.style.fontSize = 11;
-            chord.style.color = new UITK.StyleColor(enabled ? Accent : TextDim);
-            chord.style.marginTop = 2;
-            ForceUIFont(chord);
-            button.Add(chord);
+            var face = new Face(button);
+            face.Add(name, Glass.Text, Glass.InkOnLit);
 
-            if (!enabled)
+            if (IsOn(def))
             {
-                // The server has this switched off - the command would no-op, so
-                // don't pretend the button does anything.
-                chord.text = "disabled on this server";
-                chord.style.color = new UITK.StyleColor(TextDim);
-                button.style.backgroundColor = new UITK.StyleColor(SectionBg);
-                button.SetEnabled(false);
+                button.clicked += () =>
+                {
+                    SendCommand(def.Command);
+                    face.Blink();
+                };
             }
             else
             {
-                button.clicked += () => TrySendChat(def.Command);
-                AddButtonFlash(button, RowBg);
+                // The server has this switched off - the command would no-op, so
+                // don't pretend the button does anything.
+                line.Add(MakeText("off on this server", Glass.Tiny, Glass.Muted));
+                button.SetEnabled(false);
+                button.style.opacity = Off;
             }
 
-            _actionTiles.Add(new ActionTile { Command = def.Command, Button = button, Chord = chord });
+            _actionTiles.Add(new ActionTile { Command = def.Command, Button = button, Line = line, Face = face });
             return button;
         }
 
-        /// <summary>Show each action's current bind on its tile.</summary>
-        private void RefreshActionChords()
+        /// <summary>A server can switch most commands off, and then they do nothing at all.</summary>
+        private static bool IsOn(CmdDef def)
+        {
+            try { return def.ServerEnabled == null || def.ServerEnabled(); }
+            catch { return true; }
+        }
+
+        /// <summary>Show each action's keys on its tile.</summary>
+        private void RefreshActionKeys()
         {
             foreach (var tile in _actionTiles)
             {
-                if (tile == null || tile.Chord == null) continue;
                 if (!tile.Button.enabledSelf) continue;   // keeps the "disabled" note
 
-                var specs = new List<string>();
-                foreach (var raw in MaxPracticeKeybindManager.Config.commandBinds)
-                {
-                    if (string.IsNullOrEmpty(raw)) continue;
-                    int colon = raw.LastIndexOf(':');
-                    if (colon < 1) continue;
-                    if (!string.Equals(raw.Substring(0, colon).Trim(), tile.Command, StringComparison.OrdinalIgnoreCase)) continue;
-                    specs.Add(raw.Substring(colon + 1).Trim());
-                }
+                tile.Face.Forget(tile.Line);
+                tile.Line.Clear();
 
-                if (specs.Count > 0)
+                List<MaxPracticeKeybindManager.KeyChord> chords = MaxPracticeKeybindManager.ChordsOf(tile.Command);
+                foreach (var chord in chords)
                 {
-                    tile.Chord.text = string.Join("  /  ", specs.ToArray());
-                    tile.Chord.style.color = new UITK.StyleColor(Accent);
+                    UITK.VisualElement keys = MakeKeys(chord, tile.Face);
+                    keys.style.flexWrap = UITK.Wrap.NoWrap;
+                    keys.RegisterCallback<UITK.GeometryChangedEvent>(_ => FitKeys(tile.Line));
+                    tile.Line.Add(keys);
                 }
-                else
+                if (chords.Count > 0) continue;
+
+                var command = MakeText(tile.Command, Glass.Tiny, Glass.Muted);
+                tile.Face.Add(command, Glass.Muted, Glass.MutedOnLit);
+                tile.Line.Add(command);
+            }
+        }
+
+        /// <summary>
+        /// A tile has little room. Its first bind is drawn as small as it takes, and the ones after
+        /// it only show if they fit. The Binds tab has them all.
+        /// </summary>
+        private static void FitKeys(UITK.VisualElement line)
+        {
+            float room = line.layout.width;
+            for (int i = 0; i < line.childCount; i++)
+            {
+                UITK.VisualElement keys = line[i];
+                Rect box = keys.layout;
+                if (i > 0)
                 {
-                    tile.Chord.text = tile.Command;
-                    tile.Chord.style.color = new UITK.StyleColor(TextDim);
+                    // Not taken out of the layout: that would change what is being measured.
+                    keys.style.visibility = box.xMax <= room + 1f ? UITK.Visibility.Visible : UITK.Visibility.Hidden;
+                }
+                else if (box.width > 0f && room > 0f)
+                {
+                    float fit = Mathf.Min(1f, room / box.width);
+                    keys.style.transformOrigin = new UITK.TransformOrigin(0f, UITK.Length.Percent(50f));
+                    keys.style.scale = new UITK.Scale(new Vector2(fit, fit));
                 }
             }
         }
+
+        // The Binds tab's columns: what it is, then its keys, then BIND and CLEAR.
+        private const float WordsShare = 3f, KeysShare = 2f, RowButton = 80f;
 
         private void BuildCommandsBody()
         {
             _commandsBody.Clear();
-            _bindStrips.Clear();
+            _bindRows.Clear();
 
             AddBodyChrome(_commandsBody, Note(
-                "Run a command from here, or give it a key and fire it without opening the menu. " +
-                "Most of these only work during warmup.", TextMuted));
+                "Give a command a key and use it without opening this menu. BIND adds a key, CLEAR takes them all off. " +
+                "Most of these only work during warmup."));
 
             foreach (var group in CATALOGUE)
             {
                 var section = SearchableSection(_commandsBody, group.Title, group.Subtitle);
+                AddCaptions(section, WordsShare, MakeCaption("KEYS", KeysShare), Spacer(2f * (Gap + RowButton)));
                 foreach (var def in group.Items)
                 {
                     var row = MakeCommandRow(def);
@@ -852,11 +932,10 @@ namespace MaxPractice
         private UITK.VisualElement MakeCommandRow(CmdDef def)
         {
             var row = NewRow();
+            LiftUnderPointer(row);
 
             var text = new UITK.VisualElement();
-            text.style.flexGrow = 1;
-            text.style.flexShrink = 1;
-            text.style.marginRight = 10;
+            TakeShare(text, WordsShare);
             row.Add(text);
 
             var nameRow = new UITK.VisualElement();
@@ -864,67 +943,45 @@ namespace MaxPractice
             nameRow.style.alignItems = UITK.Align.Center;
             text.Add(nameRow);
 
-            var name = new UITK.Label(def.Name);
-            name.style.fontSize = 15;
-            name.style.color = new UITK.StyleColor(TextPrimary);
-            name.style.unityFontStyleAndWeight = FontStyle.Bold;
-            ForceUIFont(name);
-            nameRow.Add(name);
+            bool on = IsOn(def);
+            nameRow.Add(MakeText(def.Name.ToUpperInvariant(), Glass.Small, on ? Glass.Text : Glass.Muted));
 
-            var slash = new UITK.Label(def.Command);
-            slash.style.fontSize = 12;
-            slash.style.color = new UITK.StyleColor(AccentDim);
-            slash.style.marginLeft = 10;
-            ForceUIFont(slash);
+            var slash = MakeText(def.Command, Glass.Small, Glass.Muted);
+            slash.style.marginLeft = Gap;
             nameRow.Add(slash);
 
-            // A server can switch most of these off; saying so beats a command that
-            // silently does nothing.
-            bool enabled = true;
-            try { enabled = def.ServerEnabled == null || def.ServerEnabled(); }
-            catch { }
-
-            if (!enabled)
+            // Saying so beats a command that silently does nothing.
+            if (!on)
             {
-                var off = new UITK.Label("OFF");
-                off.style.fontSize = 10;
-                off.style.color = new UITK.StyleColor(TextDim);
-                off.style.unityFontStyleAndWeight = FontStyle.Bold;
-                off.style.letterSpacing = 1;
-                off.style.marginLeft = 10;
-                off.style.paddingLeft = 6;
-                off.style.paddingRight = 6;
-                off.style.paddingTop = 2;
-                off.style.paddingBottom = 2;
-                off.style.backgroundColor = new UITK.StyleColor(new Color(1f, 1f, 1f, 0.05f));
-                SetRadius(off, 3f);
-                ForceUIFont(off);
+                var off = MakeBadge("OFF", false);
+                off.style.marginLeft = Gap;
                 nameRow.Add(off);
             }
 
             if (!string.IsNullOrEmpty(def.Detail))
             {
-                var detail = new UITK.Label(def.Detail);
-                detail.style.fontSize = 12;
-                detail.style.color = new UITK.StyleColor(enabled ? TextMuted : TextDim);
+                var detail = MakeText(def.Detail, Glass.Small, Glass.Muted);
                 detail.style.whiteSpace = UITK.WhiteSpace.Normal;
-                detail.style.marginTop = 3;
-                ForceUIFont(detail);
                 text.Add(detail);
             }
 
-            var strip = new UITK.VisualElement();
-            strip.style.flexDirection = UITK.FlexDirection.Row;
-            strip.style.alignItems = UITK.Align.Center;
-            strip.style.flexShrink = 0;
-            _bindStrips[def.Command] = strip;
-            row.Add(strip);
+            if (def.HasPassSpeed)
+            {
+                var speedLine = MakePassSpeedStepper("SPEED", on);
+                speedLine.style.marginTop = Gap;
+                text.Add(speedLine);
+            }
+
+            var keys = new UITK.VisualElement();
+            TakeShare(keys, KeysShare);
+            keys.style.flexDirection = UITK.FlexDirection.Row;
+            keys.style.flexWrap = UITK.Wrap.Wrap;
+            keys.style.alignItems = UITK.Align.Center;
+            row.Add(keys);
 
             UITK.Button bind = null;
-            // The panel repaints this one to CaptureBg while it is listening for a key,
-            // so the hover handlers have to keep their hands off it until capture ends.
-            bind = MakeRowButton("Bind", 74f, ButtonBg, () => _captureButton == bind);
-            bind.clicked += () => StartCapture(bind, spec =>
+            bind = MakeRowButton(BindText, RowButton, () => bind != null && _captureButton == bind, out Face bindFace);
+            bind.clicked += () => StartCapture(bind, bindFace, def.Name, spec =>
             {
                 if (string.IsNullOrEmpty(spec)) return;
                 string displaced = MaxPracticeKeybindManager.BindCommand(def.Command, spec);
@@ -934,97 +991,308 @@ namespace MaxPractice
             });
             row.Add(bind);
 
-            var run = MakeRowButton("Run", 74f, ButtonBg);
-            run.clicked += () => TrySendChat(def.Command);
-            run.style.marginLeft = 6;
-            if (!enabled) run.SetEnabled(false);
-            row.Add(run);
+            var clear = MakeRowButton("CLEAR", RowButton, null, out _);
+            clear.clicked += () =>
+            {
+                MaxPracticeKeybindManager.ClearCommand(def.Command);
+                RefreshBinds();
+            };
+            row.Add(clear);
 
-            AddHover(row);
-            RefreshStrip(def.Command);
+            _bindRows.Add(new BindRow { Command = def.Command, Keys = keys, Clear = clear });
             return row;
         }
 
-        /// <summary>Redraw every row's bind chips and every action tile's bind label.</summary>
+        /// <summary>Redraw the keys on every row and every action tile.</summary>
         private void RefreshBinds()
         {
-            foreach (var kvp in _bindStrips)
-                RefreshStrip(kvp.Key);
+            foreach (BindRow row in _bindRows)
+            {
+                row.Keys.Clear();
+                List<MaxPracticeKeybindManager.KeyChord> chords = MaxPracticeKeybindManager.ChordsOf(row.Command);
+                foreach (var chord in chords) row.Keys.Add(MakeKeys(chord));
+                SetOn(row.Clear, chords.Count > 0);
+            }
 
-            RefreshActionChords();
+            RefreshActionKeys();
         }
 
-        private void RefreshStrip(string command)
+        // ------------------------------------------------------------------
+        // Keys
+        // ------------------------------------------------------------------
+
+        private static bool _cannotDrawKeys;
+
+        /// <summary>
+        /// One bind, drawn as the game draws keys and mouse buttons, filled with the mod's red.
+        /// <paramref name="face"/>: the button it sits on, if it is on one.
+        /// </summary>
+        private static UITK.VisualElement MakeKeys(MaxPracticeKeybindManager.KeyChord chord, Face face = null)
         {
-            if (!_bindStrips.TryGetValue(command, out var strip) || strip == null) return;
-            strip.Clear();
-
-            var binds = MaxPracticeKeybindManager.Config.commandBinds;
-            for (int i = 0; i < binds.Count; i++)
+            UITK.VisualElement keys = null;
+            if (!_cannotDrawKeys)
             {
-                string raw = binds[i];
-                if (string.IsNullOrEmpty(raw)) continue;
-
-                int colon = raw.LastIndexOf(':');
-                if (colon < 1) continue;
-                if (!string.Equals(raw.Substring(0, colon).Trim(), command, StringComparison.OrdinalIgnoreCase)) continue;
-
-                string spec = raw.Substring(colon + 1).Trim();
-                string entry = raw;
-                strip.Add(MakeChip(spec, () =>
+                try { keys = MakeKeycaps(chord, face); }
+                catch (Exception e)
                 {
-                    MaxPracticeKeybindManager.Config.commandBinds.Remove(entry);
-                    MaxPracticeKeybindManager.SaveConfig();
-                    RefreshBinds();
-                }));
+                    _cannotDrawKeys = true;
+                    Debug.Log("[MaxPractice] The menu writes keys out instead of drawing them: " + e.Message);
+                }
+            }
+
+            if (keys == null)
+            {
+                keys = MakeText(MaxPracticeKeybindManager.ChordToString(chord).ToUpperInvariant(), Glass.Small, Glass.Text);
+                keys.style.backgroundColor = Glass.Red;
+                SetPadding(keys, 6f, 0f);
+            }
+            keys.style.flexShrink = 0f;
+            keys.style.marginRight = Pad;   // two binds apart: one bind's keys have a + between them
+            return keys;
+        }
+
+        // In a method of its own, like the fade below: an update that drops the game's element
+        // for this costs the drawing and not the menu.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static UITK.VisualElement MakeKeycaps(MaxPracticeKeybindManager.KeyChord chord, Face face)
+        {
+            var paths = new List<string>();
+            if (chord.Ctrl) paths.Add("<Keyboard>/ctrl");
+            if (chord.Shift) paths.Add("<Keyboard>/shift");
+            if (chord.Alt) paths.Add("<Keyboard>/alt");
+            foreach (KeyCode key in chord.Keys)
+            {
+                string path = PathOf(key);
+                if (path == null) return null;
+                paths.Add(path);
+            }
+
+            var keys = new global::UI.ControlText { Text = global::UI.ControlText.FormatControls(paths) };
+            keys.style.fontSize = Glass.Small;   // the + between two keys
+            keys.style.alignItems = UITK.Align.Center;
+
+            foreach (UITK.VisualElement part in keys.Children())
+            {
+                if (part is UITK.Label plus)
+                {
+                    face?.Add(plus, Glass.Text, Glass.InkOnLit);
+                    continue;
+                }
+                if (!(part is global::UI.ControlGlyph glyph)) continue;
+
+                if (glyph.Glyph.Kind == InputGlyphKind.Mouse)
+                {
+                    // An outline of a mouse, which red on glass would lose: it gets a red key to sit on.
+                    glyph.style.backgroundColor = Glass.Red;
+                    glyph.style.borderTopLeftRadius = glyph.style.borderTopRightRadius = 4f;
+                    glyph.style.borderBottomLeftRadius = glyph.style.borderBottomRightRadius = 4f;
+                    glyph.style.paddingLeft = glyph.style.paddingRight = 4f;
+                    continue;
+                }
+
+                UITK.VisualElement cap = glyph.Q("KeyCap");
+                if (cap == null) continue;
+                cap.style.backgroundColor = Glass.Red;
+                cap.style.borderTopColor = cap.style.borderBottomColor = cap.style.borderLeftColor = cap.style.borderRightColor = Glass.Red;
+
+                // The game leaves the space bar blank, which on its own could be anything.
+                var word = cap.Q<UITK.Label>();
+                if (word == null) continue;
+                word.style.color = Glass.Text;
+                if (string.IsNullOrEmpty(word.text)) word.text = "SPACE";
+            }
+            return keys;
+        }
+
+        /// <summary>What the Input System calls a key or a mouse button, which is what the game's drawing goes by.</summary>
+        private static string PathOf(KeyCode key)
+        {
+            switch (key)
+            {
+                case KeyCode.Mouse0: return "<Mouse>/leftButton";
+                case KeyCode.Mouse1: return "<Mouse>/rightButton";
+                case KeyCode.Mouse2: return "<Mouse>/middleButton";
+                case KeyCode.Mouse3: return "<Mouse>/forwardButton";
+                case KeyCode.Mouse4: return "<Mouse>/backButton";
+            }
+
+            Key control = KeyCodeToKey(key);
+            return control != Key.None && Keyboard.current != null ? "<Keyboard>/" + Keyboard.current[control].name : null;
+        }
+
+        // ------------------------------------------------------------------
+        // Pass speed stepper
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// The speed the menu holds, as it would be sent: the saved value inside the range
+        /// this install allows. The top of that range is this machine's own MaxPassSpeed -
+        /// the live server's on a listen server, and only a copy of the default anywhere
+        /// else, since nothing carries a server's config to a client. A server with a lower
+        /// cap answers a higher request by setting its cap and saying so in chat.
+        /// </summary>
+        private static float MenuPassSpeed
+        {
+            get
+            {
+                float stored = MaxPracticeKeybindManager.SanitizePassSpeed(MaxPracticeKeybindManager.Config.passSpeed);
+                return Mathf.Clamp(stored, PracticeConstants.PassSpeedMin, YoyoManager.MaxPassSpeed);
             }
         }
 
-        private UITK.VisualElement MakeChip(string text, Action onRemove)
+        /// <summary>
+        /// "PASS SPEED [-] 22 [+]". Built twice, once per tab; every copy is registered so a click
+        /// on either repaints both.
+        /// </summary>
+        private UITK.VisualElement MakePassSpeedStepper(string caption, bool on)
         {
-            var chip = new UITK.VisualElement();
-            chip.style.flexDirection = UITK.FlexDirection.Row;
-            chip.style.alignItems = UITK.Align.Center;
-            chip.style.backgroundColor = new UITK.StyleColor(ButtonBg);
-            chip.style.paddingLeft = 8;
-            chip.style.paddingRight = 3;
-            chip.style.paddingTop = 3;
-            chip.style.paddingBottom = 3;
-            chip.style.marginRight = 6;
-            SetRadius(chip, 4f);
-            SetBorderWidth(chip, 1f);
-            SetBorderColor(chip, PanelBorder);
+            var line = new UITK.VisualElement();
+            line.style.flexDirection = UITK.FlexDirection.Row;
+            line.style.alignItems = UITK.Align.Center;
+            line.style.flexShrink = 1f;
+            line.Add(MakeText(caption, Glass.Small, on ? Glass.Text : Glass.Muted));
 
-            var label = new UITK.Label(text);
-            label.style.fontSize = 12;
-            label.style.color = new UITK.StyleColor(Accent);
-            label.style.unityFontStyleAndWeight = FontStyle.Bold;
-            ForceUIFont(label);
-            chip.Add(label);
+            UITK.Button minus = MakeRowButton("−", StepButton, null, out _);
+            minus.clicked += () => NudgePassSpeed(-1);
+            line.Add(minus);
 
-            var x = new UITK.Button(onRemove) { text = "×" };
-            x.style.width = 18;
-            x.style.height = 18;
-            x.style.marginLeft = 6;
-            x.style.marginRight = 0;
-            x.style.marginTop = 0;
-            x.style.marginBottom = 0;
-            x.style.paddingLeft = 0;
-            x.style.paddingRight = 0;
-            x.style.paddingTop = 0;
-            x.style.paddingBottom = 0;
-            x.style.fontSize = 13;
-            x.style.color = new UITK.StyleColor(TextMuted);
-            x.style.backgroundColor = new UITK.StyleColor(Color.clear);
-            x.style.unityTextAlign = new UITK.StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
-            SetBorderWidth(x, 0f);
-            x.focusable = false;
-            ForceUIFont(x);
-            x.RegisterCallback<UITK.PointerEnterEvent>(_ => x.style.color = new UITK.StyleColor(Danger));
-            x.RegisterCallback<UITK.PointerLeaveEvent>(_ => x.style.color = new UITK.StyleColor(TextMuted));
-            chip.Add(x);
+            var value = MakeText(string.Empty, Glass.Small, on ? Glass.Text : Glass.Muted);
+            value.style.width = 48;
+            value.style.flexShrink = 0f;
+            value.style.unityTextAlign = TextAnchor.MiddleCenter;
+            line.Add(value);
 
-            return chip;
+            UITK.Button plus = MakeRowButton("+", StepButton, null, out _);
+            plus.style.marginLeft = 0f;
+            plus.clicked += () => NudgePassSpeed(+1);
+            line.Add(plus);
+
+            var note = MakeText(on
+                ? "Shift-click moves by 5. Normal is " + YoyoManager.FormatPassSpeed(PracticeConstants.PassSpeedNormal) + "."
+                : "off on this server", Glass.Small, Glass.Muted);
+            note.style.marginLeft = Pad;
+            note.style.flexShrink = 1f;
+            note.style.whiteSpace = UITK.WhiteSpace.Normal;
+            line.Add(note);
+
+            if (!on)
+            {
+                // The server has /pass switched off, so there is no speed to set.
+                SetOn(minus, false);
+                SetOn(plus, false);
+            }
+
+            _passSteppers.Add(new PassSpeedStepper { Value = value, Minus = minus, Plus = plus });
+            return line;
+        }
+        private const float StepButton = 32f;
+
+        /// <summary>Step the speed by one, or by five with Shift held, inside the allowed range.</summary>
+        private void NudgePassSpeed(int direction)
+        {
+            var kb = Keyboard.current;
+            bool shift = kb != null && kb.shiftKey.isPressed;
+            float step = shift ? 5f : 1f;
+
+            float current = MenuPassSpeed;
+            float next = Mathf.Clamp(Mathf.Round(current) + direction * step,
+                PracticeConstants.PassSpeedMin, YoyoManager.MaxPassSpeed);
+            if (Mathf.Approximately(next, current)) return;
+
+            MaxPracticeKeybindManager.Config.passSpeed = next;
+
+            // Saved and sent together once the clicking stops - see FlushPassSpeed.
+            _passSpeedSendPending = true;
+            _passSpeedSendAt = Time.unscaledTime + PassSpeedSendDelay;
+
+            RefreshPassSteppers();
+        }
+
+        private void RefreshPassSteppers()
+        {
+            float speed = MenuPassSpeed;
+            string text = YoyoManager.FormatPassSpeed(speed);
+            bool atMin = speed <= PracticeConstants.PassSpeedMin;
+            bool atMax = speed >= YoyoManager.MaxPassSpeed;
+
+            foreach (var stepper in _passSteppers)
+            {
+                stepper.Value.text = text;
+
+                // Dim the end you have run into, without disabling it: a disabled button
+                // under the cursor swallows the click-and-hold feel of stepping back off it.
+                if (stepper.Minus.enabledSelf) stepper.Minus.style.opacity = atMin ? Off : 1f;
+                if (stepper.Plus.enabledSelf) stepper.Plus.style.opacity = atMax ? Off : 1f;
+            }
+        }
+
+        /// <summary>True while there is a server on the other end to send a command to.</summary>
+        private static bool InSession()
+        {
+            try
+            {
+                var nm = Unity.Netcode.NetworkManager.Singleton;
+                return nm != null && nm.IsListening && (nm.IsConnectedClient || nm.IsHost);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Every frame: forget "told" once the session is gone, and send a change that has waited out its delay.</summary>
+        private void TickPassSpeed()
+        {
+            if (!InSession()) _passSpeedSynced = false;
+
+            if (_passSpeedSendPending && Time.unscaledTime >= _passSpeedSendAt)
+                FlushPassSpeed();
+        }
+
+        /// <summary>Save a waiting stepper change and, if there is a server, tell it.</summary>
+        private void FlushPassSpeed()
+        {
+            if (!_passSpeedSendPending) return;
+            _passSpeedSendPending = false;
+
+            try { MaxPracticeKeybindManager.SaveConfig(); }
+            catch (Exception e) { Debug.LogWarning("[MaxPractice] Could not save the pass speed: " + e.Message); }
+
+            // With no session the value simply waits; SendCommand sends it ahead of the
+            // first pass once there is one.
+            if (InSession()) SendPassSpeed();
+        }
+
+        private void SendPassSpeed()
+        {
+            TrySendChat("/pass " + YoyoManager.FormatPassSpeed(MenuPassSpeed));
+            _passSpeedSynced = true;
+        }
+
+        private static bool IsPassCommand(string command)
+        {
+            if (string.IsNullOrEmpty(command)) return false;
+            string c = command.Trim();
+            return string.Equals(c, "/pass", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(c, "/tappass", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Send a catalogue command for a tile or a keybind.
+        ///
+        /// A pass command is preceded by the menu's speed whenever the server may not have
+        /// it: a stepper change still inside its delay, or a connection that has not been
+        /// told yet. Both lines go out in the same frame over the same ordered channel, so
+        /// the speed is in place before the pass that follows it.
+        /// </summary>
+        private void SendCommand(string command)
+        {
+            if (IsPassCommand(command) && InSession())
+            {
+                if (_passSpeedSendPending)
+                    FlushPassSpeed();
+                else if (!_passSpeedSynced && !Mathf.Approximately(MenuPassSpeed, PracticeConstants.PassSpeedNormal))
+                    SendPassSpeed();
+            }
+
+            TrySendChat(command);
         }
 
         // ------------------------------------------------------------------
@@ -1039,14 +1307,13 @@ namespace MaxPractice
             var cfg = ConfigManager.Config;
             if (cfg == null)
             {
-                _serverBody.Add(Note("No config loaded.", TextMuted));
+                _serverBody.Add(Note("No config loaded."));
                 return;
             }
 
             AddBodyChrome(_serverBody, Note(
-                "What this MaxPractice install has switched on, read from config/maxpractice.json. " +
-                "On a listen server that is the live server config. If you joined someone else's " +
-                "server, this is only your own copy and the host's may differ.", TextMuted));
+                "What this copy of MaxPractice has switched on, from config/maxpractice.json. " +
+                "If you joined someone else's server, the host's may differ."));
 
             var commands = SearchableSection(_serverBody, "Commands");
             AddRow(commands, MakeStateRow("Spawn puck", cfg.EnableSpawnPuck), "Spawn puck");
@@ -1071,8 +1338,9 @@ namespace MaxPractice
             AddRow(limits, MakeValueRow("Traffic per player", cfg.TrafficPerPlayer.ToString()), "Traffic per player");
             AddRow(limits, MakeValueRow("Save practice length", cfg.SavePracDurationSeconds + "s"), "Save practice length");
             AddRow(limits, MakeValueRow("Puck cleanup threshold", cfg.MaxPucksBeforeCleanup.ToString()), "Puck cleanup threshold");
+            AddRow(limits, MakeValueRow("Max pass speed", YoyoManager.FormatPassSpeed(YoyoManager.MaxPassSpeed)), "Max pass speed");
             AddRow(limits, MakeValueRow("Clear-command cooldown",
-                cfg.ClearCommandCooldownSeconds <= 0f ? "off" : cfg.ClearCommandCooldownSeconds + "s"), "Clear-command cooldown");
+                cfg.ClearCommandCooldownSeconds <= 0f ? "OFF" : cfg.ClearCommandCooldownSeconds + "s"), "Clear-command cooldown");
 
             var behaviour = SearchableSection(_serverBody, "Behaviour");
             AddRow(behaviour, MakeStateRow("Cone visuals", cfg.ConeVisuals), "Cone visuals");
@@ -1086,69 +1354,44 @@ namespace MaxPractice
             {
                 var sheets = SearchableSection(_serverBody, "Practice sheets");
                 AddRow(sheets, MakeValueRow("Rinks (including the arena's)", cfg.MaxRinkSheets.ToString()), "Rinks (including the arena's)");
-                AddRow(sheets, MakeValueRow("Layout", cfg.RinkSheetLayout), "Layout");
+                AddRow(sheets, MakeValueRow("Layout", (cfg.RinkSheetLayout ?? string.Empty).ToUpperInvariant()), "Layout");
                 AddRow(sheets, MakeValueRow("Spacing",
                     MaxPractice.SheetLayout.ParseMode(cfg.RinkSheetLayout) == MaxPractice.SheetLayoutMode.Vertical
                         ? cfg.RinkSheetVerticalSpacing + "m down"
                         : cfg.RinkSheetGridSpacingX + "m x " + cfg.RinkSheetGridSpacingZ + "m"), "Spacing");
                 AddRow(sheets, MakeValueRow("Empty rink torn down after",
-                    cfg.RinkSheetIdleTimeoutSeconds <= 0f ? "never" : cfg.RinkSheetIdleTimeoutSeconds + "s"), "Empty rink torn down after");
+                    cfg.RinkSheetIdleTimeoutSeconds <= 0f ? "NEVER" : cfg.RinkSheetIdleTimeoutSeconds + "s"), "Empty rink torn down after");
             }
         }
 
         private UITK.VisualElement MakeStateRow(string label, bool on)
         {
-            var row = NewRow();
-
-            var name = new UITK.Label(label);
-            name.style.flexGrow = 1;
-            name.style.fontSize = 14;
-            name.style.color = new UITK.StyleColor(on ? TextPrimary : TextMuted);
-            name.style.whiteSpace = UITK.WhiteSpace.Normal;
-            ForceUIFont(name);
-            row.Add(name);
-
-            var pill = new UITK.Label(on ? "ON" : "OFF");
-            pill.style.fontSize = 11;
-            pill.style.unityFontStyleAndWeight = FontStyle.Bold;
-            pill.style.letterSpacing = 1;
-            pill.style.color = new UITK.StyleColor(on ? Accent : TextDim);
-            pill.style.minWidth = 42;
-            pill.style.unityTextAlign = new UITK.StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
-            pill.style.paddingTop = 4;
-            pill.style.paddingBottom = 4;
-            pill.style.backgroundColor = new UITK.StyleColor(
-                on ? new Color(0.863f, 0.314f, 0.314f, 0.15f) : new Color(1f, 1f, 1f, 0.05f));
-            SetRadius(pill, 4f);
-            ForceUIFont(pill);
-            row.Add(pill);
-
-            AddHover(row);
+            var row = NewInfoRow(label, on ? Glass.Text : Glass.Muted);
+            row.Add(MakeBadge(on ? "ON" : "OFF", on));
             return row;
         }
 
         private UITK.VisualElement MakeValueRow(string label, string value)
         {
+            var row = NewInfoRow(label, Glass.Text);
+            row.Add(MakeText(value, Glass.Small, Glass.Muted));
+            return row;
+        }
+
+        /// <summary>A Server tab row: nothing to click, so it sits lower than one on the Binds tab.</summary>
+        private static UITK.VisualElement NewInfoRow(string label, Color ink)
+        {
             var row = NewRow();
+            row.style.minHeight = 40;
+            row.style.marginBottom = 4;
+            row.style.paddingTop = row.style.paddingBottom = 0;
+            row.style.paddingRight = 12;
 
-            var name = new UITK.Label(label);
+            var name = MakeText(label.ToUpperInvariant(), Glass.Small, ink);
             name.style.flexGrow = 1;
-            name.style.fontSize = 14;
-            name.style.color = new UITK.StyleColor(TextPrimary);
+            name.style.flexShrink = 1;
             name.style.whiteSpace = UITK.WhiteSpace.Normal;
-            ForceUIFont(name);
             row.Add(name);
-
-            var val = new UITK.Label(value);
-            val.style.fontSize = 13;
-            val.style.unityFontStyleAndWeight = FontStyle.Bold;
-            val.style.color = new UITK.StyleColor(Accent);
-            val.style.minWidth = 42;
-            val.style.unityTextAlign = new UITK.StyleEnum<TextAnchor>(TextAnchor.MiddleRight);
-            ForceUIFont(val);
-            row.Add(val);
-
-            AddHover(row);
             return row;
         }
 
@@ -1156,59 +1399,140 @@ namespace MaxPractice
         // Widgets
         // ------------------------------------------------------------------
 
-        private static UITK.Label Title(string text, Color c)
+        /// <summary>
+        /// How something clickable looks: a film on the glass at rest, white with black text
+        /// under the pointer, red while it is chosen (the open tab, the bind being set), and a
+        /// blink of red when it has done something.
+        ///
+        /// The game's stylesheet does this for its own buttons. A colour set on an element, as
+        /// the film is, beats the stylesheet's, so it has to be done here.
+        /// </summary>
+        private sealed class Face
         {
-            var l = new UITK.Label(text);
-            l.style.fontSize = 42;
-            l.style.color = new UITK.StyleColor(c);
-            l.style.unityFontStyleAndWeight = FontStyle.Bold;
-            l.style.letterSpacing = 2;
-            ForceUIFont(l);
+            private const int BlinkMs = 170;
+
+            private sealed class Ink
+            {
+                public UITK.Label Label;
+                public Color Rest, Dark;
+            }
+
+            private readonly UITK.VisualElement _element;
+            private readonly Color _rest;
+            private readonly Func<bool> _chosen;
+            private readonly List<Ink> _inks = new List<Ink>();
+            private bool _under, _blinking;
+
+            public Face(UITK.VisualElement element, Func<bool> chosen = null) : this(element, Glass.Film, chosen) { }
+
+            public Face(UITK.VisualElement element, Color rest, Func<bool> chosen = null)
+            {
+                _element = element;
+                _rest = rest;
+                _chosen = chosen;
+                element.RegisterCallback<UITK.PointerEnterEvent>(_ => { _under = true; Paint(); });
+                element.RegisterCallback<UITK.PointerLeaveEvent>(_ => { _under = false; Paint(); });
+                Paint();
+            }
+
+            /// <summary>A label on it, and its colour at rest and on white.</summary>
+            public void Add(UITK.Label label, Color rest, Color dark)
+            {
+                _inks.Add(new Ink { Label = label, Rest = rest, Dark = dark });
+                Paint();
+            }
+
+            /// <summary>Let go of the labels in <paramref name="holder"/>, which are about to be replaced.</summary>
+            public void Forget(UITK.VisualElement holder) => _inks.RemoveAll(ink => holder.Contains(ink.Label));
+
+            public void Blink()
+            {
+                _blinking = true;
+                Paint();
+                _element.schedule.Execute(() => { _blinking = false; Paint(); }).ExecuteLater(BlinkMs);
+            }
+
+            /// <summary>It was put away with the pointer still on it.</summary>
+            public void Reset()
+            {
+                _under = false;
+                _blinking = false;
+                Paint();
+            }
+
+            public void Paint()
+            {
+                bool chosen = _chosen != null && _chosen();
+                bool under = _under && _element.enabledSelf;
+                bool dark = under && !chosen && !_blinking;
+                _element.style.backgroundColor = _blinking || chosen ? Glass.Red : under ? Glass.Lit : _rest;
+                _element.style.color = dark ? Glass.InkOnLit : Glass.Text;
+                foreach (Ink ink in _inks) ink.Label.style.color = dark ? ink.Dark : ink.Rest;
+            }
+        }
+
+        /// <summary>
+        /// The faces of what lasts from one visit to the next: the tabs and the footer. Everything
+        /// in the bodies is built again each time.
+        /// </summary>
+        private readonly List<Face> _lasting = new List<Face>();
+
+        /// <summary>A label with nothing round it. The font comes from the game's own root.</summary>
+        private static UITK.Label MakeText(string text, float size, Color color)
+        {
+            var l = new UITK.Label(text) { pickingMode = UITK.PickingMode.Ignore };
+            SetPadding(l, 0f, 0f);
+            SetMargin(l, 0f);
+            l.style.fontSize = size;
+            l.style.color = color;
             return l;
+        }
+
+        /// <summary>A window's top, a step into the glass.</summary>
+        private static UITK.VisualElement MakeHeader()
+        {
+            var header = new UITK.VisualElement();
+            header.style.flexDirection = UITK.FlexDirection.Row;
+            header.style.alignItems = UITK.Align.FlexEnd;
+            header.style.flexShrink = 0f;
+            header.style.backgroundColor = Glass.Shade;
+            SetPadding(header, Pad, Pad);
+            return header;
         }
 
         private static UITK.ScrollView MakeBody()
         {
             var sv = new UITK.ScrollView(UITK.ScrollViewMode.Vertical);
             sv.style.flexGrow = 1;
+            sv.style.flexShrink = 1;
+            sv.style.width = UITK.StyleKeyword.Auto;   // the game's is 100%, and that is before the margins
+            sv.style.marginLeft = sv.style.marginRight = sv.style.marginTop = Pad;
             sv.style.display = UITK.DisplayStyle.None;
+
+            // The bar as the game's chat has it, which sits on glass too.
+            UITK.Scroller bar = sv.verticalScroller;
+            bar.style.backgroundColor = Glass.Shade;
+            UITK.VisualElement track = bar.Q(className: "unity-base-slider__tracker");
+            if (track != null) track.style.backgroundColor = Color.clear;
+            UITK.VisualElement dragger = bar.Q(className: "unity-base-slider__dragger");
+            if (dragger != null) dragger.style.backgroundColor = Glass.Red;
             return sv;
         }
 
-        private UITK.Button MakeTab(string text, Action onClick, Func<bool> isActive)
+        private UITK.Button MakeTab(string text, UiTab tab)
         {
-            var b = new UITK.Button(onClick) { text = text.ToUpperInvariant() };
-            b.style.unityTextAlign = new UITK.StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
-            b.style.height = 44;
+            var b = new UITK.Button { text = text.ToUpperInvariant() };
+            Flatten(b);
+            b.style.height = 48;
             b.style.flexGrow = 1;
-            b.style.paddingLeft = 14;
-            b.style.paddingRight = 14;
-            b.style.marginRight = 6;
-            b.style.marginBottom = 14;
-            b.style.fontSize = 17;
-            b.style.unityFontStyleAndWeight = FontStyle.Bold;
-            b.style.letterSpacing = 2;
-            b.style.borderTopLeftRadius = 8;
-            b.style.borderTopRightRadius = 8;
-            b.style.borderBottomLeftRadius = 0;
-            b.style.borderBottomRightRadius = 0;
-            SetBorderWidth(b, 0f);
-            b.style.borderBottomColor = new UITK.StyleColor(Accent);
-            b.style.backgroundColor = new UITK.StyleColor(TabInactiveBg);
-            b.style.color = new UITK.StyleColor(TextMuted);
+            b.style.flexBasis = 0;
+            b.style.marginRight = tab == UiTab.Server ? 0f : Gap;
+            b.style.fontSize = Glass.Body;
+            b.style.unityTextAlign = TextAnchor.MiddleCenter;
             b.focusable = false;
-            ForceUIFont(b);
-            AddTabHover(b, isActive);
+            b.clicked += () => ShowTab(tab);
+            _lasting.Add(new Face(b, () => _activeTab == tab));
             return b;
-        }
-
-        private static void SetTabVisual(UITK.Button b, bool active)
-        {
-            if (b == null) return;
-            b.style.backgroundColor = new UITK.StyleColor(active ? TabActiveBg : TabInactiveBg);
-            b.style.color = new UITK.StyleColor(active ? TextPrimary : TextMuted);
-            b.style.borderBottomWidth = active ? 3 : 0;
-            b.style.borderBottomColor = new UITK.StyleColor(Accent);
         }
 
         private void ShowTab(UiTab t)
@@ -1218,12 +1542,16 @@ namespace MaxPractice
                 _actionsBody.style.display = t == UiTab.Actions ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
             if (_commandsBody != null)
                 _commandsBody.style.display = t == UiTab.Commands ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
+            if (_wheelBody != null)
+                _wheelBody.style.display = t == UiTab.Wheel ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
             if (_serverBody != null)
                 _serverBody.style.display = t == UiTab.Server ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
 
-            SetTabVisual(_tabActions, t == UiTab.Actions);
-            SetTabVisual(_tabCommands, t == UiTab.Commands);
-            SetTabVisual(_tabServer, t == UiTab.Server);
+            // Each on the tabs that show what it clears.
+            if (_clearBinds != null) _clearBinds.style.display = t == UiTab.Actions || t == UiTab.Commands ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
+            if (_resetWheel != null) _resetWheel.style.display = t == UiTab.Wheel ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
+
+            foreach (Face face in _lasting) face.Paint();
         }
 
         // ------------------------------------------------------------------
@@ -1231,88 +1559,56 @@ namespace MaxPractice
         // ------------------------------------------------------------------
 
         /// <summary>
-        /// The search row, laid out the way CompetitiveAdjustments lays out its own: a bold,
-        /// letter-spaced SEARCH caption and a fixed-width field, handed to the header so it
-        /// sits bottom-aligned to the right of the title rather than on a row of its own.
+        /// The search: a caption and a fixed-width field, handed to the header so it sits
+        /// bottom-aligned to the right of the title rather than on a row of its own.
         ///
-        /// No placeholder and no clear button, also matching - the caption already says what
-        /// the field is for, and Escape/retyping is how their panel clears it.
+        /// No placeholder and no clear button - the caption already says what the field is for.
         /// </summary>
         private UITK.VisualElement BuildSearchBar()
         {
             var row = new UITK.VisualElement();
             row.style.flexDirection = UITK.FlexDirection.Row;
             row.style.alignItems = UITK.Align.Center;
+            row.style.flexShrink = 0f;
 
-            var caption = new UITK.Label("SEARCH");
-            caption.style.fontSize = 11;
-            caption.style.color = new UITK.StyleColor(TextMuted);
-            caption.style.unityFontStyleAndWeight = FontStyle.Bold;
-            caption.style.letterSpacing = 3f;
-            caption.style.marginRight = 8;
+            var caption = MakeText("SEARCH", Glass.Small, Glass.Muted);
+            caption.style.marginRight = Gap;
             caption.style.flexShrink = 0f;
-            ForceUIFont(caption);
             row.Add(caption);
 
             var field = new UITK.TextField { value = _searchQuery };
-            field.style.width = 200;
-            field.style.height = 28;
-            field.style.marginLeft = 0;
-            field.style.marginRight = 0;
-            field.style.marginTop = 0;
-            field.style.marginBottom = 0;
-            field.style.backgroundColor = new UITK.StyleColor(RowBg);
-            field.style.color = new UITK.StyleColor(TextPrimary);
-            field.style.justifyContent = UITK.Justify.Center;
-            SetRadius(field, 5f);
-            SetBorderWidth(field, 1f);
-            SetBorderColor(field, PanelBorder);
-            ForceUIFont(field);
+            Flatten(field);
+            field.style.width = 240;
+            field.style.height = 32;
+            field.style.backgroundColor = Glass.Well;
+            field.textSelection.cursorColor = Glass.Text;
+            field.textSelection.selectionColor = Glass.Red;
 
             // The inner input element carries its own background, padding and border. Flatten
-            // it onto the field's own chrome so the control reads as one box.
+            // it onto the field's own so the control reads as one box.
             var input = field.Q(className: "unity-base-text-field__input");
             if (input != null)
             {
-                var istyle = input.style;
-                istyle.backgroundColor = new UITK.StyleColor(RowBg);
-                istyle.color = new UITK.StyleColor(TextPrimary);
-                istyle.paddingLeft = 8;
-                istyle.paddingRight = 8;
-                istyle.paddingTop = 0;
-                istyle.paddingBottom = 0;
-                istyle.marginTop = 0;
-                istyle.marginBottom = 0;
-                istyle.marginLeft = 0;
-                istyle.marginRight = 0;
-                istyle.justifyContent = UITK.Justify.Center;
-                istyle.overflow = UITK.Overflow.Hidden;
-                SetBorderWidth(input, 0f);
-                SetRadius(input, 5f);
-                ForceUIFont(input);
+                Flatten(input);
+                input.style.paddingLeft = input.style.paddingRight = Gap;
+                input.style.backgroundColor = Color.clear;
+                input.style.justifyContent = UITK.Justify.Center;
+                input.style.overflow = UITK.Overflow.Hidden;
             }
 
-            // The element that actually draws the typed text, and the reason the field
-            // overflowed without this: left alone it renders at the game's default control
-            // size, which is taller than the 28px box, so the glyphs spilled past the border
-            // and sat high. Sizing it and anchoring it MiddleLeft is what makes the text sit
-            // on the box's centre line instead.
+            // The element that actually draws the typed text. Left alone it renders at the game's
+            // default size, taller than the box, and the glyphs spill out of it.
             var text = field.Q<UITK.TextElement>();
             if (text != null)
             {
-                var tstyle = text.style;
-                tstyle.color = new UITK.StyleColor(TextPrimary);
-                tstyle.backgroundColor = new UITK.StyleColor(Color.clear);
-                tstyle.fontSize = 13;
-                tstyle.unityTextAlign = new UITK.StyleEnum<TextAnchor>(TextAnchor.MiddleLeft);
-                tstyle.whiteSpace = UITK.WhiteSpace.NoWrap;
-                tstyle.overflow = UITK.Overflow.Hidden;
-                tstyle.paddingTop = 0;
-                tstyle.paddingBottom = 0;
-                tstyle.marginTop = 0;
-                tstyle.marginBottom = 0;
-                tstyle.flexGrow = 1f;
-                ForceUIFont(text);
+                Flatten(text);
+                text.style.color = Glass.Text;
+                text.style.backgroundColor = Color.clear;
+                text.style.fontSize = Glass.Small;
+                text.style.unityTextAlign = TextAnchor.MiddleLeft;
+                text.style.whiteSpace = UITK.WhiteSpace.NoWrap;
+                text.style.overflow = UITK.Overflow.Hidden;
+                text.style.flexGrow = 1f;
             }
 
             field.RegisterValueChangedCallback(e => SetSearchQuery(e.newValue));
@@ -1328,21 +1624,22 @@ namespace MaxPractice
             ApplySearchFilter();
         }
 
-        /// <summary>Drop the index. Called before the three bodies are rebuilt.</summary>
+        /// <summary>Drop the index. Called before the bodies are rebuilt.</summary>
         private void ResetSearchIndex()
         {
             _searchTargets.Clear();
             _searchSections.Clear();
             _searchChrome.Clear();
+            _searchMisses.Clear();
         }
 
         /// <summary>
         /// Register a row or tile under <paramref name="section"/>, findable by any of
         /// <paramref name="parts"/>. Null and blank parts are skipped.
         /// </summary>
-        private void MarkSearchable(UITK.VisualElement element, UITK.VisualElement section, params string[] parts)
+        private SearchTarget MarkSearchable(UITK.VisualElement element, UITK.VisualElement section, params string[] parts)
         {
-            if (element == null) return;
+            if (element == null) return null;
 
             var sb = new System.Text.StringBuilder();
             if (parts != null)
@@ -1355,12 +1652,14 @@ namespace MaxPractice
                 }
             }
 
-            _searchTargets.Add(new SearchTarget
+            var target = new SearchTarget
             {
                 Element = element,
                 Section = section,
                 Haystack = sb.ToString().ToLowerInvariant(),
-            });
+            };
+            _searchTargets.Add(target);
+            return target;
         }
 
         /// <summary>AddSection, plus registration so the box can be hidden once it empties.</summary>
@@ -1386,13 +1685,17 @@ namespace MaxPractice
 
         /// <summary>
         /// A body's intro blurb. Registered as chrome so it steps aside while a query is
-        /// active - the same move CompetitiveAdjustments makes with its section headers.
+        /// active, as the section headers do. Under it goes the line for a query with no results.
         /// </summary>
         private void AddBodyChrome(UITK.VisualElement body, UITK.Label intro)
         {
             if (intro == null) return;
             body.Add(intro);
             _searchChrome.Add(intro);
+
+            var miss = Note("Nothing on this tab matches.");
+            body.Add(miss);
+            _searchMisses.Add(miss);
         }
 
         /// <summary>
@@ -1437,22 +1740,22 @@ namespace MaxPractice
                 if (_searchChrome[i] != null)
                     _searchChrome[i].style.display = searching ? UITK.DisplayStyle.None : UITK.DisplayStyle.Flex;
             }
+
+            foreach (UITK.VisualElement miss in _searchMisses)
+            {
+                bool found = false;
+                foreach (UITK.VisualElement section in _sectionsWithMatch) found |= section.parent == miss.parent;
+                miss.style.display = found ? UITK.DisplayStyle.None : UITK.DisplayStyle.Flex;
+            }
         }
 
         private static UITK.VisualElement AddSection(UITK.VisualElement parent, string label, string subtitle = null)
         {
             var box = new UITK.VisualElement();
-            var s = box.style;
-            s.flexDirection = UITK.FlexDirection.Column;
-            s.marginBottom = 14;
-            s.paddingLeft = 12;
-            s.paddingRight = 12;
-            s.paddingTop = 12;
-            s.paddingBottom = 4;
-            s.backgroundColor = new UITK.StyleColor(SectionBg);
-            SetRadius(box, 8f);
-            SetBorderWidth(box, 1f);
-            SetBorderColor(box, SectionBorder);
+            box.style.marginBottom = Pad;
+            box.style.backgroundColor = Glass.Shade;
+            SetPadding(box, Pad, 12f);
+            box.style.paddingBottom = Gap;   // the last thing in it leaves a gap of its own
             box.Add(MakeSectionHeader(label, subtitle));
             parent.Add(box);
             return box;
@@ -1461,43 +1764,72 @@ namespace MaxPractice
         private static UITK.VisualElement MakeSectionHeader(string label, string subtitle = null)
         {
             var wrap = new UITK.VisualElement();
-            wrap.style.flexDirection = UITK.FlexDirection.Column;
-            wrap.style.marginBottom = 12;
-
-            var line = new UITK.VisualElement();
-            line.style.flexDirection = UITK.FlexDirection.Row;
-            line.style.alignItems = UITK.Align.Center;
-            line.style.marginBottom = 4;
-
-            var bar = new UITK.VisualElement();
-            bar.style.width = 4;
-            bar.style.height = 18;
-            bar.style.backgroundColor = new UITK.StyleColor(Accent);
-            bar.style.marginRight = 10;
-            SetRadius(bar, 2f);
-            line.Add(bar);
-
-            var title = new UITK.Label(label.ToUpperInvariant());
-            title.style.color = new UITK.StyleColor(TextPrimary);
-            title.style.fontSize = 16;
-            title.style.unityFontStyleAndWeight = FontStyle.Bold;
-            title.style.letterSpacing = 3;
-            ForceUIFont(title);
-            line.Add(title);
-            wrap.Add(line);
+            wrap.style.marginBottom = Gap;
+            wrap.Add(MakeText(label.ToUpperInvariant(), Glass.Body, Glass.Text));
 
             if (!string.IsNullOrEmpty(subtitle))
             {
-                var sub = new UITK.Label(subtitle);
-                sub.style.color = new UITK.StyleColor(TextMuted);
-                sub.style.fontSize = 12;
-                sub.style.marginLeft = 14;
+                var sub = MakeText(subtitle, Glass.Small, Glass.Muted);
                 sub.style.whiteSpace = UITK.WhiteSpace.Normal;
-                ForceUIFont(sub);
                 wrap.Add(sub);
             }
-
             return wrap;
+        }
+
+        /// <summary>
+        /// Turn a section's title into the head of a table: the title over the words of its rows, and
+        /// captions over what follows them. Inset like a row, so that the columns line up. The title
+        /// itself stays at the section's edge, where the other tabs have theirs.
+        /// </summary>
+        private static void AddCaptions(UITK.VisualElement section, float titleShare, params UITK.VisualElement[] captions)
+        {
+            UITK.VisualElement title = section[0];
+            var head = new UITK.VisualElement();
+            head.style.flexDirection = UITK.FlexDirection.Row;
+            head.style.alignItems = UITK.Align.FlexEnd;
+            head.style.marginBottom = Gap;
+            head.style.paddingLeft = Pad;
+            head.style.paddingRight = Gap;
+            section.Insert(0, head);
+
+            var words = new UITK.VisualElement();
+            TakeShare(words, titleShare);
+            head.Add(words);
+            title.style.marginBottom = 0f;
+            title.style.marginLeft = -Pad;
+            words.Add(title);
+            foreach (UITK.VisualElement caption in captions) head.Add(caption);
+        }
+
+        private static UITK.Label MakeCaption(string text, float share)
+        {
+            var caption = MakeText(text, Glass.Small, Glass.Muted);
+            TakeShare(caption, share);
+            return caption;
+        }
+
+        private static UITK.VisualElement Spacer(float width)
+        {
+            var space = new UITK.VisualElement { pickingMode = UITK.PickingMode.Ignore };
+            space.style.width = width;
+            space.style.flexShrink = 0f;
+            return space;
+        }
+
+        /// <summary>Its share of a row's width, whatever is in it, so that the rows' columns line up.</summary>
+        private static void TakeShare(UITK.VisualElement e, float share)
+        {
+            e.style.flexGrow = share;
+            e.style.flexShrink = 1f;
+            e.style.flexBasis = 0f;
+            e.style.minWidth = 0f;
+        }
+
+        /// <summary>A row lights up a little with the pointer on it: enough to follow it across to its buttons.</summary>
+        private static void LiftUnderPointer(UITK.VisualElement row)
+        {
+            row.RegisterCallback<UITK.PointerEnterEvent>(_ => row.style.backgroundColor = FilmLifted);
+            row.RegisterCallback<UITK.PointerLeaveEvent>(_ => row.style.backgroundColor = Glass.Film);
         }
 
         private static UITK.VisualElement NewRow()
@@ -1505,252 +1837,171 @@ namespace MaxPractice
             var row = new UITK.VisualElement();
             row.style.flexDirection = UITK.FlexDirection.Row;
             row.style.alignItems = UITK.Align.Center;
-            row.style.marginBottom = 8;
-            row.style.backgroundColor = new UITK.StyleColor(RowBg);
-            row.style.paddingLeft = 14;
-            row.style.paddingRight = 10;
-            row.style.paddingTop = 10;
-            row.style.paddingBottom = 10;
-            SetRadius(row, ROW_RADIUS);
+            row.style.minHeight = 48;
+            row.style.marginBottom = Gap;
+            row.style.backgroundColor = Glass.Film;
+            SetPadding(row, Pad, Gap);
+            row.style.paddingRight = Gap;
             return row;
         }
 
-        private static void AddHover(UITK.VisualElement row)
+        /// <summary>A word on a small block: red for what is on.</summary>
+        private static UITK.Label MakeBadge(string text, bool lit)
         {
-            row.RegisterCallback<UITK.PointerEnterEvent>(_ => row.style.backgroundColor = new UITK.StyleColor(RowBgHover));
-            row.RegisterCallback<UITK.PointerLeaveEvent>(_ => row.style.backgroundColor = new UITK.StyleColor(RowBg));
+            var badge = MakeText(text, Glass.Small, lit ? Glass.Text : Glass.Muted);
+            badge.style.minWidth = 48;
+            badge.style.flexShrink = 0f;
+            badge.style.unityTextAlign = TextAnchor.MiddleCenter;
+            badge.style.backgroundColor = lit ? Glass.Red : new Color(1f, 1f, 1f, 0.12f);
+            SetPadding(badge, Gap, 1f);
+            return badge;
         }
 
-        /// <summary>
-        /// Hover and click feedback for a button, ported from CompAdjust's panel so the two mods
-        /// feel the same under the cursor. Both states brighten toward the accent rather than
-        /// washing out to white, and the base fill is restored on leave and on every geometry
-        /// change so a relayout cannot strand a button in its hover colour.
-        ///
-        /// <paramref name="holdsOwnFill"/> is for a button the panel repaints to show a state,
-        /// such as Bind while it listens for a key: while it returns true every handler stands
-        /// down instead of painting over that state.
-        /// </summary>
-        private static void AddButtonFlash(UITK.Button b, Color baseBg, Func<bool> holdsOwnFill = null, int flashMs = 170)
-        {
-            if (b == null) return;
-
-            Color hoverBg = Color.Lerp(baseBg, Accent, 0.35f);
-            Color flashBg = Color.Lerp(baseBg, Accent, 0.6f);
-
-            Func<bool> held = () =>
-            {
-                try { return holdsOwnFill != null && holdsOwnFill(); }
-                catch { return false; }
-            };
-
-            Action setBase = () =>
-            {
-                if (held()) return;
-                b.style.backgroundColor = new UITK.StyleColor(baseBg);
-            };
-
-            bool hovering = false, flashing = false;
-
-            b.RegisterCallback<UITK.PointerEnterEvent>(_ =>
-            {
-                hovering = true;
-                if (held()) return;
-                b.style.backgroundColor = new UITK.StyleColor(hoverBg);
-            });
-            b.RegisterCallback<UITK.PointerLeaveEvent>(_ =>
-            {
-                hovering = false;
-                if (!flashing) setBase();
-            });
-            b.RegisterCallback<UITK.GeometryChangedEvent>(_ =>
-            {
-                if (!hovering && !flashing) setBase();
-            });
-            b.RegisterCallback<UITK.PointerUpEvent>(_ =>
-            {
-                if (held()) return;
-                flashing = true;
-                b.style.backgroundColor = new UITK.StyleColor(flashBg);
-                b.schedule.Execute(() =>
-                {
-                    flashing = false;
-                    if (hovering && !held())
-                        b.style.backgroundColor = new UITK.StyleColor(hoverBg);
-                    else
-                        setBase();
-                }).ExecuteLater(flashMs);
-            });
-        }
-
-        /// <summary>
-        /// Hover for a tab. A tab already carries two painted states, so this lifts an inactive
-        /// tab toward the row-hover fill and brightens its text, then hands the paint back to
-        /// SetTabVisual on leave, attach and relayout. The active tab is left alone.
-        /// </summary>
-        private static void AddTabHover(UITK.Button b, Func<bool> isActive)
-        {
-            if (b == null || isActive == null) return;
-
-            Action apply = () =>
-            {
-                bool active;
-                try { active = isActive(); }
-                catch { return; }
-                SetTabVisual(b, active);
-            };
-            apply();
-
-            b.RegisterCallback<UITK.PointerEnterEvent>(_ =>
-            {
-                bool active;
-                try { active = isActive(); }
-                catch { return; }
-                if (active) return;
-                b.style.backgroundColor = new UITK.StyleColor(RowBgHover);
-                b.style.color = new UITK.StyleColor(TextPrimary);
-            });
-            b.RegisterCallback<UITK.PointerLeaveEvent>(_ => apply());
-            b.RegisterCallback<UITK.AttachToPanelEvent>(_ => apply());
-            b.RegisterCallback<UITK.GeometryChangedEvent>(_ => apply());
-        }
-
-        /// <summary>Small dim line under a section's rows - credits, caveats.</summary>
+        /// <summary>Small line under a section's rows - credits, caveats.</summary>
         private static UITK.Label SectionFootnote(string text)
         {
-            var l = new UITK.Label(text);
-            l.style.fontSize = 11;
-            l.style.color = new UITK.StyleColor(TextDim);
-            l.style.unityFontStyleAndWeight = FontStyle.Italic;
+            var l = MakeText(text, Glass.Tiny, Glass.Muted);
             l.style.whiteSpace = UITK.WhiteSpace.Normal;
-            l.style.marginLeft = 14;
-            l.style.marginTop = 2;
-            l.style.marginBottom = 8;
-            ForceUIFont(l);
+            l.style.marginBottom = Gap;
             return l;
         }
 
-        private static UITK.Label Note(string text, Color color)
+        private static UITK.Label Note(string text)
         {
-            var l = new UITK.Label(text);
-            l.style.fontSize = 12;
-            l.style.color = new UITK.StyleColor(color);
+            var l = MakeText(text, Glass.Small, Glass.Muted);
             l.style.whiteSpace = UITK.WhiteSpace.Normal;
             l.style.marginBottom = 12;
-            ForceUIFont(l);
             return l;
         }
 
-        private UITK.Button MakeFooterButton(string text, Action onClick)
-        {
-            var b = new UITK.Button(onClick) { text = text.ToUpperInvariant() };
-            b.style.height = 38;
-            b.style.minWidth = 124;
-            b.style.marginLeft = 8;
-            b.style.fontSize = 13;
-            b.style.unityFontStyleAndWeight = FontStyle.Bold;
-            b.style.letterSpacing = 1;
-            b.style.backgroundColor = new UITK.StyleColor(ButtonBg);
-            b.style.color = new UITK.StyleColor(TextPrimary);
-            b.style.unityTextAlign = new UITK.StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
-            SetRadius(b, BTN_RADIUS);
-            SetBorderWidth(b, 1f);
-            SetBorderColor(b, PanelBorder);
-            b.focusable = false;
-            ForceUIFont(b);
-            AddButtonFlash(b, ButtonBg);
-            return b;
-        }
-
-        private UITK.Button MakeRowButton(string text, float width, Color bg, Func<bool> holdsOwnFill = null)
+        private UITK.Button MakeFooterButton(string text, Color rest, bool blinks, Action onClick)
         {
             var b = new UITK.Button { text = text.ToUpperInvariant() };
-            b.style.height = 30;
-            b.style.width = width;
-            b.style.flexShrink = 0;
-            b.style.marginLeft = 0;
-            b.style.marginRight = 0;
-            b.style.marginTop = 0;
-            b.style.marginBottom = 0;
-            b.style.paddingLeft = 0;
-            b.style.paddingRight = 0;
-            b.style.fontSize = 12;
-            b.style.unityFontStyleAndWeight = FontStyle.Bold;
-            b.style.letterSpacing = 1;
-            b.style.backgroundColor = new UITK.StyleColor(bg);
-            b.style.color = new UITK.StyleColor(TextPrimary);
-            b.style.unityTextAlign = new UITK.StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
-            SetRadius(b, BTN_RADIUS);
-            SetBorderWidth(b, 1f);
-            SetBorderColor(b, PanelBorder);
+            Flatten(b);
+            b.style.height = 48;
+            b.style.minWidth = 128;
+            b.style.marginLeft = Gap;
+            b.style.paddingLeft = b.style.paddingRight = Pad;
+            b.style.fontSize = Glass.Body;
+            b.style.unityTextAlign = TextAnchor.MiddleCenter;
             b.focusable = false;
-            ForceUIFont(b);
-            AddButtonFlash(b, bg, holdsOwnFill);
+
+            var face = new Face(b, rest);
+            _lasting.Add(face);
+            b.clicked += () =>
+            {
+                onClick();
+                if (blinks) face.Blink();
+            };
             return b;
         }
 
-        private static void SetRadius(UITK.VisualElement e, float r)
+        /// <summary>A button on a row: darker than the row, as the game has them.</summary>
+        private static UITK.Button MakeRowButton(string text, float width, Func<bool> chosen, out Face face)
         {
-            e.style.borderTopLeftRadius = r;
-            e.style.borderTopRightRadius = r;
-            e.style.borderBottomLeftRadius = r;
-            e.style.borderBottomRightRadius = r;
+            var b = new UITK.Button { text = text };
+            Flatten(b);
+            b.style.height = 32;
+            b.style.width = width;
+            b.style.flexShrink = 0;
+            b.style.marginLeft = Gap;
+            b.style.fontSize = Glass.Small;
+            b.style.unityTextAlign = TextAnchor.MiddleCenter;
+            b.focusable = false;
+            face = new Face(b, Glass.Well, chosen);
+            return b;
         }
 
-        private static void SetBorderColor(UITK.VisualElement e, Color c)
+        /// <summary>Switch a button on, or off and dimmed.</summary>
+        private static void SetOn(UITK.Button button, bool on)
         {
-            e.style.borderTopColor = new UITK.StyleColor(c);
-            e.style.borderBottomColor = new UITK.StyleColor(c);
-            e.style.borderLeftColor = new UITK.StyleColor(c);
-            e.style.borderRightColor = new UITK.StyleColor(c);
+            button.SetEnabled(on);
+            button.style.opacity = on ? 1f : Off;
         }
 
-        private static void SetBorderWidth(UITK.VisualElement e, float w)
+        /// <summary>Stretch an element over the whole of what it is in.</summary>
+        private static void Cover(UITK.VisualElement e)
         {
-            e.style.borderTopWidth = w;
-            e.style.borderBottomWidth = w;
-            e.style.borderLeftWidth = w;
-            e.style.borderRightWidth = w;
+            e.style.position = UITK.Position.Absolute;
+            e.style.left = e.style.top = e.style.right = e.style.bottom = 0;
         }
 
-        /// <summary>
-        /// Pull the game's own UI font so the panel doesn't fall back to Arial and
-        /// stand out against every other menu.
-        /// </summary>
-        private static Font GetUIFont()
+        /// <summary>Square corners, no border, and nothing round or inside it but what is put there.</summary>
+        private static void Flatten(UITK.VisualElement e)
         {
-            if (_uiFont != null) return _uiFont;
-            try
+            SetMargin(e, 0f);
+            SetPadding(e, 0f, 0f);
+            e.style.borderTopWidth = e.style.borderBottomWidth = e.style.borderLeftWidth = e.style.borderRightWidth = 0f;
+            e.style.borderTopLeftRadius = e.style.borderTopRightRadius = 0f;
+            e.style.borderBottomLeftRadius = e.style.borderBottomRightRadius = 0f;
+        }
+
+        private static void SetMargin(UITK.VisualElement e, float margin) =>
+            e.style.marginLeft = e.style.marginRight = e.style.marginTop = e.style.marginBottom = margin;
+
+        private static void SetPadding(UITK.VisualElement e, float sides, float ends)
+        {
+            e.style.paddingLeft = e.style.paddingRight = sides;
+            e.style.paddingTop = e.style.paddingBottom = ends;
+        }
+
+        // ------------------------------------------------------------------
+        // Fading
+        // ------------------------------------------------------------------
+
+        // The game's own window fade. Kept as an object, and only touched in methods of their own,
+        // so that an update which drops the class costs the fade and not the menu.
+        private object _fade;
+        private bool _cannotFade;
+
+        private void SetPanelShown(bool shown)
+        {
+            if (!_cannotFade)
             {
-                var uiManager = Game.UIManager;
-                var textSettings = (uiManager != null && uiManager.PanelSettings != null)
-                    ? uiManager.PanelSettings.textSettings : null;
-                if (textSettings != null && textSettings.defaultFontAsset != null)
-                    _uiFont = textSettings.defaultFontAsset.sourceFontFile;
+                try
+                {
+                    if (shown) FadeIn();
+                    else FadeOut();
+                    return;
+                }
+                catch (Exception e)
+                {
+                    _cannotFade = true;
+                    Debug.Log("[MaxPractice] The menu opens and closes without its fade: " + e.Message);
+                }
             }
-            catch { }
-
-            if (_uiFont == null)
-            {
-                try { _uiFont = Resources.GetBuiltinResource<Font>("Arial.ttf"); } catch { }
-            }
-            return _uiFont;
+            _panel.style.opacity = 1f;
+            _panel.style.display = shown ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
         }
 
-        private static void ForceUIFont(UITK.VisualElement ve)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void FadeIn()
         {
-            var f = GetUIFont();
-            if (f != null) ve.style.unityFont = new UITK.StyleFont(f);
+            if (!(_fade is UITransitionPlayer)) _fade = new UITransitionPlayer(_panel);
+            ((UITransitionPlayer)_fade).Show(FadeTransition.Window);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void FadeOut()
+        {
+            if (!(_fade is UITransitionPlayer)) _fade = new UITransitionPlayer(_panel);
+            ((UITransitionPlayer)_fade).Hide(FadeTransition.Window);
         }
 
         // ------------------------------------------------------------------
         // Keybind capture
         // ------------------------------------------------------------------
 
-        private void StartCapture(UITK.Button button, Action<string> onCommit)
+        // The game's own words for it.
+        private const string CapturePrompt = "Press a key or a key combination";
+        private const string CaptureRelease = "Release to confirm";
+        private const string BindText = "BIND";
+
+        private void StartCapture(UITK.Button button, Face face, string title, Action<string> onCommit)
         {
             _isCapturing = true;
             _captureButton = button;
+            _captureFace = face;
             _captureCommit = onCommit;
             _captureStarted = false;
             _captureWindowEnd = 0f;
@@ -1758,19 +2009,28 @@ namespace MaxPractice
             _captureBestWeight = -1;
             _captureBestChord = default;
 
-            if (_captureButton != null)
-            {
-                _captureButton.text = "...";
-                _captureButton.style.backgroundColor = new UITK.StyleColor(CaptureBg);
-            }
+            if (_captureButton != null) _captureButton.text = "...";
+            _captureFace?.Paint();
 
-            if (_captureLabel != null)
-                _captureLabel.text = "Press a key, or a modifier plus a key.";
+            if (_captureTitle != null) _captureTitle.text = title.ToUpperInvariant();
+            if (_captureLabel != null) _captureLabel.text = CapturePrompt;
+            _captureKeys?.Clear();
             if (_captureOverlay != null)
             {
                 _captureOverlay.style.display = UITK.DisplayStyle.Flex;
                 _captureOverlay.BringToFront();
             }
+        }
+
+        /// <summary>The keys held so far, in the window that listens for them.</summary>
+        private void ShowCaptured(MaxPracticeKeybindManager.KeyChord chord)
+        {
+            if (_captureLabel != null) _captureLabel.text = CaptureRelease;
+            if (_captureKeys == null) return;
+            _captureKeys.Clear();
+            UITK.VisualElement keys = MakeKeys(chord);
+            keys.style.marginRight = 0f;
+            _captureKeys.Add(keys);
         }
 
         private void FinishCapture(string spec)
@@ -1791,13 +2051,12 @@ namespace MaxPractice
 
         private void ResetCaptureButton()
         {
-            if (_captureButton != null)
-            {
-                _captureButton.text = "BIND";
-                _captureButton.style.backgroundColor = new UITK.StyleColor(ButtonBg);
-            }
+            Face face = _captureFace;
+            if (_captureButton != null) _captureButton.text = BindText;
             _captureButton = null;
+            _captureFace = null;
             _captureCommit = null;
+            face?.Paint();   // no longer the chosen one
         }
 
         private int ChordWeight(MaxPracticeKeybindManager.KeyChord chord)
@@ -1830,6 +2089,7 @@ namespace MaxPractice
             {
                 if (!MaxPracticeKeybindManager.IsAllowedKey(k)) continue;
                 if (MaxPracticeKeybindManager.IsModifierKey(k)) continue;
+                if (k == KeyCode.F3) continue;   // this menu's own: it would run the command each time it opens
                 found.Add(k);
             }
             found.Sort();
@@ -1926,7 +2186,7 @@ namespace MaxPractice
                     if (!modPressed) continue;
                 }
 
-                TrySendChat(kvp.Value);
+                SendCommand(kvp.Value);
             }
         }
 
@@ -1970,8 +2230,10 @@ namespace MaxPractice
         {
             if (kc >= KeyCode.A && kc <= KeyCode.Z)
                 return (Key)((int)Key.A + (kc - KeyCode.A));
-            if (kc >= KeyCode.Alpha0 && kc <= KeyCode.Alpha9)
-                return (Key)((int)Key.Digit0 + (kc - KeyCode.Alpha0));
+            // Here 0 comes after 9, not before 1.
+            if (kc == KeyCode.Alpha0) return Key.Digit0;
+            if (kc >= KeyCode.Alpha1 && kc <= KeyCode.Alpha9)
+                return (Key)((int)Key.Digit1 + (kc - KeyCode.Alpha1));
             if (kc >= KeyCode.Keypad0 && kc <= KeyCode.Keypad9)
                 return (Key)((int)Key.Numpad0 + (kc - KeyCode.Keypad0));
             if (kc >= KeyCode.F1 && kc <= KeyCode.F12)

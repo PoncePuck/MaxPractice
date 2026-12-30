@@ -115,6 +115,15 @@ namespace MaxPractice
         public float MiniNetScale = 0.275f;
         public float SavePracDurationSeconds = 120f;
         public int MaxPucksBeforeCleanup = 30;
+
+        // Fastest pass a player may ask the passer for, in m/s. A /pass speed above this is
+        // set to this instead, and /pass fast and /tappass fast are held to it too.
+        //
+        // The slowest pass is fixed at PracticeConstants.PassSpeedMin (8), and a value
+        // here above PassSpeedHardMax (100) is read as that. For scale: slow is 14,
+        // normal 22, fast 30. Added without a ConfigVersion bump for the same reason as
+        // EnableTeleport: a missing key already reads as this default.
+        public float MaxPassSpeed = 60f;
         // Existing always-on AI goalie behavior — server admin force.
         // When true, PracticeManager auto-spawns AI goalies during warmup AND keeps them
         // filling empty goalie slots through every phase.
@@ -183,7 +192,7 @@ namespace MaxPractice
         public bool EnableInfiniteStamina = true;
         public bool EnableTapCommands = true;
 
-        // /mininet - a small shooting-practice net that eats the pucks it catches.
+        // /mininet - a small net for shooting practice. Pucks stay where they land.
         public bool EnableMiniNet = true;
 
         // /tp center|red|blue - jump to centre ice or to a net on the rink you're on. Also the
@@ -226,6 +235,21 @@ namespace MaxPractice
         public const float PassSpawnCooldown = 2.5f;
         public const float BackpassSpeed = 22f;
         public const float BackpassDistance = 15f;
+
+        // /pass speeds, in m/s. Normal is what a player gets until they pick something
+        // else, and what the F3 menu's stepper starts on.
+        public const float PassSpeedSlow = 14f;
+        public const float PassSpeedNormal = 22f;
+        public const float PassSpeedFast = 30f;
+        public const float PassSpeedLob = 18f;
+        public const float TapPassSpeedFast = 32f;
+
+        // The slowest pass on offer. Below about this the puck cannot cover a normal pass
+        // distance on a flat line, and the ballistic solver raises the speed on its own.
+        public const float PassSpeedMin = 8f;
+
+        // Ceiling on ModConfig.MaxPassSpeed, whatever the config file says.
+        public const float PassSpeedHardMax = 100f;
         
         // Cleanup
         public const float SettledPuckVelocity = 0.5f;

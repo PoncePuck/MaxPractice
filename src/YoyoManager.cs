@@ -27,7 +27,87 @@ namespace MaxPractice
         
         // Tap pass settings per player (clientId -> settings)
         public static Dictionary<ulong, TapPassSettings> PlayerTapPassSettings = new Dictionary<ulong, TapPassSettings>();
-        
+
+        // The pass speed a player picked with /pass <speed> (steamId -> m/s).
+        //
+        // Kept apart from PlayerPassSettings on purpose. That entry is the pass POINT, and
+        // it goes with the shooter on /unpass and on every warmup exit; this is only a
+        // number, names no prop, and is what the next point should start at. So it lasts
+        // until the player disconnects, and the F3 menu's stepper does not fall out of
+        // step with the server every time a point is cleared.
+        public static Dictionary<ulong, float> PlayerPassSpeed = new Dictionary<ulong, float>();
+
+        /// <summary>The fastest pass this server allows: the config value, held to sane ends.</summary>
+        public static float MaxPassSpeed
+        {
+            get
+            {
+                float max = cfg != null ? cfg.MaxPassSpeed : PracticeConstants.PassSpeedHardMax;
+                if (float.IsNaN(max)) max = PracticeConstants.PassSpeedHardMax;
+                return Mathf.Clamp(max, PracticeConstants.PassSpeedMin, PracticeConstants.PassSpeedHardMax);
+            }
+        }
+
+        public static float ClampPassSpeed(float speed)
+        {
+            return Mathf.Clamp(speed, PracticeConstants.PassSpeedMin, MaxPassSpeed);
+        }
+
+        /// <summary>
+        /// The speed a new pass point should start at: what the player picked, or normal.
+        /// Clamped on the way out, so a cap lowered since they picked still holds.
+        /// </summary>
+        public static float GetPreferredPassSpeed(ulong steamId)
+        {
+            return ClampPassSpeed(PlayerPassSpeed.TryGetValue(steamId, out float picked)
+                ? picked
+                : PracticeConstants.PassSpeedNormal);
+        }
+
+        /// <summary>
+        /// Set a player's pass speed. An out-of-range request is not refused: it is stored at
+        /// the limit it ran into, and <paramref name="limit"/> says which (-1 the minimum,
+        /// +1 the maximum, 0 neither) so the caller can tell the player.
+        ///
+        /// A point that is already up takes the new speed where it stands. Its position and
+        /// its lob setting are left alone - that is the difference from /pass fast|slow|lob.
+        /// </summary>
+        /// <returns>The speed that was stored.</returns>
+        public static float SetPassSpeed(ulong steamId, float requested, out int limit)
+        {
+            float speed = ClampPassSpeed(requested);
+            limit = requested > speed ? 1 : (requested < speed ? -1 : 0);
+
+            PlayerPassSpeed[steamId] = speed;
+            if (PlayerPassSettings.TryGetValue(steamId, out var pass) && pass != null)
+                pass.Speed = speed;
+            if (PlayerTapPassSettings.TryGetValue(steamId, out var tap) && tap != null)
+                tap.Speed = speed;
+
+            return speed;
+        }
+
+        /// <summary>
+        /// Read a speed argument. Invariant culture, so "25.5" means the same on every
+        /// server whatever its locale; NaN and the infinities parse as floats and are not
+        /// speeds.
+        /// </summary>
+        public static bool TryParsePassSpeed(string text, out float speed)
+        {
+            speed = 0f;
+            if (string.IsNullOrEmpty(text)) return false;
+            if (!float.TryParse(text, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out speed))
+                return false;
+            return !float.IsNaN(speed) && !float.IsInfinity(speed);
+        }
+
+        /// <summary>A speed as chat and the menu print it: "25", or "25.5" when it has a fraction.</summary>
+        public static string FormatPassSpeed(float speed)
+        {
+            return speed.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         // Tap spawn enabled per player (clientId -> enabled)
         public static HashSet<ulong> TapSpawnPlayers = new HashSet<ulong>();
         
@@ -96,6 +176,8 @@ namespace MaxPractice
 
             PlayerPassSettings.Clear();
             PlayerTapPassSettings.Clear();
+            // PlayerPassSpeed is left standing on purpose: it points at nothing, and it is
+            // the speed the next warmup's first pass point should start at.
             TapSpawnPlayers.Clear();
             TapYoyoPlayers.Clear();
             TapBackpassPlayers.Clear();
@@ -114,7 +196,7 @@ namespace MaxPractice
         public class PassSettings
         {
             public Vector3 PassFromPosition;
-            public float Speed; // fast=30, normal=22, slow=14
+            public float Speed; // m/s: fast=30, normal=22, slow=14, or whatever /pass <speed> set
             public bool IsLob; // high arc vs low arc
         }
         
@@ -484,6 +566,10 @@ namespace MaxPractice
             
             if (dist < PracticeConstants.YoyoMinDistanceFromStick)
                 return false;
+
+            // One left on another rink stays there: there is ice in between.
+            if (!RinkSheets.OnSameSheet(puckPos, playerPos))
+                return false;
             
             // Trigger return!
             puckReturning[puck] = true;
@@ -523,7 +609,7 @@ namespace MaxPractice
             Vector3 passVelocity;
             if (Instance != null)
             {
-                Vector3? ballisticVel = Instance.CalculateBallisticVelocityPublic(behindPlayer, stickPos, PracticeConstants.BackpassSpeed, false);
+                Vector3? ballisticVel = Instance.CalculateBallisticVelocityPublic(behindPlayer, stickPos, PracticeConstants.BackpassSpeed);
                 passVelocity = ballisticVel ?? (stickPos - behindPlayer).normalized * PracticeConstants.BackpassSpeed;
             }
             else
@@ -651,6 +737,8 @@ namespace MaxPractice
                 float distFromStick = Vector3.Distance(puckPos, stickPos);
                 if (distFromStick < PracticeConstants.YoyoMinDistanceFromStick)
                     continue; // Puck is too close to stick
+                if (!RinkSheets.OnSameSheet(puckPos, playerPos))
+                    continue; // Left on another rink, with ice in between
 
                 // Body-relative stick motion. Working in PlayerBody-local space removes the
                 // player's own skating/spinning velocity from the signal: a real yank moves
@@ -690,7 +778,7 @@ namespace MaxPractice
         /// <summary>
         /// Launch puck toward player's predicted stick position with ballistic arc
         /// </summary>
-        private void LaunchPuckToPlayer(Puck puck, Player player, ulong steamId, float speed = 25f, bool highArc = false)
+        private void LaunchPuckToPlayer(Puck puck, Player player, ulong steamId, float speed = 25f)
         {
             if (puck?.Rigidbody == null || player?.PlayerBody == null) return;
 
@@ -704,7 +792,7 @@ namespace MaxPractice
             Vector3 targetPos = PredictStickPosition(player, flightDistance, speed);
 
             // Calculate ballistic launch velocity
-            Vector3? launchVel = CalculateBallisticVelocity(startPos, targetPos, speed, highArc);
+            Vector3? launchVel = CalculateBallisticVelocity(startPos, targetPos, speed);
             
             if (launchVel.HasValue)
             {
@@ -748,15 +836,53 @@ namespace MaxPractice
         /// <summary>
         /// Public wrapper for ballistic velocity calculation.
         /// </summary>
-        public Vector3? CalculateBallisticVelocityPublic(Vector3 start, Vector3 target, float speed, bool highArc)
+        public Vector3? CalculateBallisticVelocityPublic(Vector3 start, Vector3 target, float speed)
         {
-            return CalculateBallisticVelocity(start, target, speed, highArc);
+            return CalculateBallisticVelocity(start, target, speed);
         }
         
         /// <summary>
+        /// The velocity that brings a lob down on the target. Close by it goes up at 72 degrees,
+        /// only as hard as it has to. Further off it flattens, down to 50 degrees, to get there at
+        /// the given speed, and past the reach of that it is thrown harder.
+        ///
+        /// A pass that lands early slides the rest of the way. A lob has to come down on the spot,
+        /// and it is in the air long enough for drag to cost it several metres.
+        /// </summary>
+        private static Vector3 CalculateLobVelocity(Puck puck, Vector3 start, Vector3 target, float speed)
+        {
+            float gravity = Mathf.Abs(Physics.gravity.y);
+            float drag = Mathf.Max(puck.Rigidbody.linearDamping, 0.01f); // divided by below
+            Vector3 across = new Vector3(target.x - start.x, 0f, target.z - start.z);
+            float distance = across.magnitude;
+
+            for (float angle = 72f; ; angle -= 2f)
+            {
+                float cos = Mathf.Cos(angle * Mathf.Deg2Rad), sin = Mathf.Sin(angle * Mathf.Deg2Rad);
+
+                // How far the puck has to fall below the line it leaves on to meet the target.
+                float drop = Mathf.Max(distance * sin / cos + start.y - target.y, 0.05f);
+
+                // In t seconds a puck with drag gets as far as it would in "glide" seconds without
+                // it, and falls gravity * (t - glide) / drag. Solved for t by Newton's method.
+                float t = Mathf.Sqrt(2f * drop / gravity), glide = t;
+                for (int i = 0; i < 6; i++)
+                {
+                    glide = (1f - Mathf.Exp(-drag * t)) / drag;
+                    t += (drop * drag / gravity - (t - glide)) / (drag * glide);
+                }
+
+                float needed = distance / (cos * glide);
+                if (needed > speed && angle > 50f) continue;
+
+                return (across.normalized * cos + Vector3.up * sin) * Mathf.Min(needed, puck.MaxSpeed);
+            }
+        }
+
+        /// <summary>
         /// Calculate the initial velocity needed to hit target with gravity (ballistic trajectory)
         /// </summary>
-        private Vector3? CalculateBallisticVelocity(Vector3 start, Vector3 target, float speed, bool highArc)
+        private Vector3? CalculateBallisticVelocity(Vector3 start, Vector3 target, float speed)
         {
             float gravity = Mathf.Abs(Physics.gravity.y);
             
@@ -786,21 +912,13 @@ namespace MaxPractice
             {
                 // No solution at this speed - target too far
                 // Try with higher speed
-                return CalculateBallisticVelocity(start, target, speed * 1.3f, highArc);
+                return CalculateBallisticVelocity(start, target, speed * 1.3f);
             }
             
             float sqrtDisc = Mathf.Sqrt(discriminant);
             
-            // Two solutions: high arc (+) and low arc (-)
-            float tanTheta;
-            if (highArc)
-            {
-                tanTheta = (v2 + sqrtDisc) / gx;
-            }
-            else
-            {
-                tanTheta = (v2 - sqrtDisc) / gx;
-            }
+            // Two solutions: high arc (+) and low arc (-). This is the low one.
+            float tanTheta = (v2 - sqrtDisc) / gx;
             
             float theta = Mathf.Atan(tanTheta);
             
@@ -930,12 +1048,29 @@ namespace MaxPractice
             
             Player player = PracticeHelpers.FindPlayerBySteamId(steamId);
             if (player == null) return false;
+
+            // From another rink there is ice in between, so a pass could never arrive.
+            if (player.PlayerBody == null || !RinkSheets.OnSameSheet(settings.PassFromPosition, player.PlayerBody.transform.position))
+                return false;
             
             // Update global cooldown
             MaxPracticePlugin.LastPuckSpawnTime[steamId] = currentTime;
             
+            // Clamped again here rather than trusted from when it was stored: MaxPassSpeed
+            // can be lowered in the config while a point is standing.
+            float speed = ClampPassSpeed(settings.Speed);
+
             Vector3 startPos = settings.PassFromPosition;
-            Vector3 targetPos = Instance.PredictStickPosition(player);
+
+            // Lead the player by this pass's own flight time. This used to take
+            // PredictStickPosition's defaults (10 m at 25 m/s) whatever the pass was, which
+            // was close enough for three presets and is not for a speed the player picked:
+            // an 8 m/s pass is in the air three times as long as that assumes.
+            Vector3 leadFrom = player.PlayerBody != null
+                ? player.PlayerBody.transform.position
+                : player.transform.position;
+            Vector3 targetPos = Instance.PredictStickPosition(
+                player, Vector3.Distance(startPos, leadFrom), speed);
 
             // Swing the shooter round so it's pointing where this pass is going,
             // then fire from its muzzle. Aiming first matters: the muzzle sits on
@@ -949,8 +1084,8 @@ namespace MaxPractice
             if (pm == null) return false;
             
             // Calculate ballistic velocity
-            Vector3? launchVel = Instance.CalculateBallisticVelocity(startPos, targetPos, settings.Speed, settings.IsLob);
-            
+            Vector3? launchVel = Instance.CalculateBallisticVelocity(startPos, targetPos, speed);
+
             Vector3 initialVelocity;
             if (launchVel.HasValue)
             {
@@ -959,13 +1094,17 @@ namespace MaxPractice
             else
             {
                 // Fallback
-                initialVelocity = (targetPos - startPos).normalized * settings.Speed;
+                initialVelocity = (targetPos - startPos).normalized * speed;
             }
             
             Puck newPuck = PracticeHelpers.SpawnPuckWithCleanup(startPos, Quaternion.identity, initialVelocity, false);
             
             if (newPuck != null)
             {
+                // Aimed with the puck's own drag, so only once there is a puck.
+                if (settings.IsLob && newPuck.Rigidbody != null)
+                    newPuck.Rigidbody.linearVelocity = CalculateLobVelocity(newPuck, startPos, targetPos, speed);
+
                 // Gravity is ON by default - let physics handle it
                 RegisterPuckForPlayer(newPuck, player);
                 return true;
@@ -1041,6 +1180,7 @@ namespace MaxPractice
             // disconnected with /tapyoyo on left an entry behind for the life of the server.
             LastTouchedPuck.Remove(steamId);
             PlayerPassSettings.Remove(steamId);
+            PlayerPassSpeed.Remove(steamId);
             PracticeHelpers.ClearShooter(steamId);
             PlayerTapPassSettings.Remove(steamId);
             TapSpawnPlayers.Remove(steamId);
@@ -1051,6 +1191,7 @@ namespace MaxPractice
             {
                 LastTouchedPuck.Remove(clientId);
                 PlayerPassSettings.Remove(clientId);
+                PlayerPassSpeed.Remove(clientId);
                 PlayerTapPassSettings.Remove(clientId);
                 TapSpawnPlayers.Remove(clientId);
                 TapYoyoPlayers.Remove(clientId);

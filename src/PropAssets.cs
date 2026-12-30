@@ -1032,33 +1032,34 @@ namespace MaxPractice
         /// batched part is copied out into a mesh of its own instead (BatchedMeshCopy). If one
         /// will not copy, the whole preview falls back to the built-in net rather than show a net
         /// with no frame.
+        ///
+        /// Full size, with its mouth on <paramref name="parent"/>'s origin, facing +Z, standing on
+        /// y = 0. Given a <paramref name="team"/> it is that team's own goal, in its colours.
         /// </summary>
-        internal static void AddPreviewNet(Transform parent) => AddPreviewNet(parent, ConfigManager.Config.MiniNetScale);
-
-        /// <summary>
-        /// The same, at <paramref name="scale"/> of the rink's goal (1 = full size, for the
-        /// goalie slices). Its mouth is on the holder's origin, facing +Z, standing on y = 0.
-        /// </summary>
-        internal static void AddPreviewNet(Transform parent, float scale)
+        internal static void AddPreviewNet(Transform parent, PlayerTeam? team)
         {
             var holder = new GameObject("Net");
             holder.transform.SetParent(parent, false);
             holder.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
 
-            if (TryAddPreviewGameNet(holder, scale)) return;
+            if (TryAddPreviewGameNet(holder, team)) return;
 
             BuildFallbackMeshes();
-            PropStyle.AddPart(holder, "Frame", _frame, FrameMaterialFor(null), 0);
+            Material frame = team.HasValue ? TeamFrameMaterial(team.Value) : FrameMaterialFor(null);
+            PropStyle.AddPart(holder, "Frame", _frame, frame, 0);
             PropStyle.AddPart(holder, "Netting", _netting, PropStyle.Get("MP_NetMesh", MeshColor, 0.1f), 0);
+
+            // The built-in net is a mini net, about a third of the size of the rink's goal.
+            holder.transform.localScale = Vector3.one * 3f;
         }
 
-        private static bool TryAddPreviewGameNet(GameObject holder, float scale)
+        private static bool TryAddPreviewGameNet(GameObject holder, PlayerTeam? team)
         {
             // The once-a-session "mini net build" dump is for the first real net, not this one.
             bool logged = _loggedDiagnostics;
             _loggedDiagnostics = true;
             GameObject clone;
-            try { clone = TryCloneGameNet(holder, scale, 0, withCollision: false); }
+            try { clone = TryCloneGameNet(holder, 1f, 0, withCollision: false, team); }
             finally { _loggedDiagnostics = logged; }
             if (clone == null) return false;
 
@@ -1084,7 +1085,7 @@ namespace MaxPractice
                 part.AddComponent<MeshRenderer>().sharedMaterials = materials;
             }
 
-            Debug.Log($"[MaxPractice] Prop wheel: a slice shows the rink's own net (scale {scale:0.##}).");
+            Debug.Log("[MaxPractice] Prop wheel: a slice shows the rink's own net.");
             return true;
         }
 
@@ -1105,16 +1106,20 @@ namespace MaxPractice
         {
             if (owner == null) return PropStyle.Get("MP_NetFrame", FrameColor, 0.4f);
 
-            PlayerTeam team = PracticeHelpers.GetPlayerTeam(owner);
-            return PropStyle.Get("MP_NetFrame_" + team, PropStyle.TeamColor(team), 0.4f);
+            return TeamFrameMaterial(PracticeHelpers.GetPlayerTeam(owner));
         }
+
+        private static Material TeamFrameMaterial(PlayerTeam team) =>
+            PropStyle.Get("MP_NetFrame_" + team, PropStyle.TeamColor(team), 0.4f);
 
         // withCollision is the server-authority flag, not a style option. A pure client
         // gets the net's LOOK and nothing else: a second set of colliders here would
         // fight the replicated puck position, and MiniNetVisual.Reassert bails before
         // the Physics.IgnoreCollision pass when it doesn't own collision, so those
         // colliders would never even be paired off against bodies and sticks.
-        private static GameObject TryCloneGameNet(GameObject parent, float scale, int physicsLayer, bool withCollision)
+        //
+        // team: copy that team's goal, for its colours. Without one, any goal will do.
+        private static GameObject TryCloneGameNet(GameObject parent, float scale, int physicsLayer, bool withCollision, PlayerTeam? team = null)
         {
             try
             {
@@ -1135,6 +1140,7 @@ namespace MaxPractice
                         // looks for 'Goal Post' and 'Net' and would find 'MP Goal Post', so the
                         // mini net comes out with no collision at all and pucks pass through it.
                         if (goal2 != null && goal2.gameObject != null && goal2.gameObject.activeInHierarchy
+                            && (!team.HasValue || goal2.Team == team.Value)
                             && !IsSheetClone(goal2.transform))
                         {
                             goal = goal2;
@@ -1220,10 +1226,14 @@ namespace MaxPractice
             // The material check is what the enabled check was really protecting against:
             // the goal's four editor proxy meshes have no material, and drawing those is
             // what turns the whole net magenta.
+            //
+            // One inactive part does have a material and still must not be drawn: "Goal Net",
+            // the netting as it was modelled, switched off because the game hangs a cloth in
+            // its place (BuildNetting copies that). Its material is a solid white.
             MeshRenderer[] componentsInChildren = goalT.GetComponentsInChildren<MeshRenderer>(includeInactive: true);
             foreach (MeshRenderer meshRenderer in componentsInChildren)
             {
-                if (meshRenderer == null || meshRenderer.sharedMaterial == null)
+                if (meshRenderer == null || meshRenderer.sharedMaterial == null || IsModelNetting(meshRenderer))
                 {
                     continue;
                 }
@@ -1303,6 +1313,10 @@ namespace MaxPractice
             }
             return num;
         }
+
+        /// <summary>The goal model's own netting, which the game keeps switched off (see BuildMeshParts).</summary>
+        private static bool IsModelNetting(MeshRenderer renderer) =>
+            !renderer.gameObject.activeSelf && renderer.name.IndexOf("Net", StringComparison.Ordinal) >= 0;
 
         private static int GetSubMeshStart(MeshRenderer mr)
         {
@@ -1442,6 +1456,9 @@ namespace MaxPractice
         {
             try
             {
+                // The net was scaled a moment ago, and until physics hears of it a collider's
+                // bounds are still the full-size goal's: every net looked mismatched.
+                Physics.SyncTransforms();
                 bool flag = false;
                 bool flag2 = false;
                 Bounds bounds = default(Bounds);
@@ -1980,7 +1997,7 @@ namespace MaxPractice
         private void Snap()
         {
             // Carried and set down by hand (PropPose): rigidly on the anchor, however it was
-            // turned. The net's colliders and goal trigger ride this transform, so they go too.
+            // turned. The net's colliders ride this transform, so they go too.
             if (PropPose.TryGetPose(_puck, _puckTransform, out Vector3 posedAt, out Quaternion posedRotation))
             {
                 Vector3 posed = posedAt + posedRotation * new Vector3(0f, GroundClearance - AnchorClearance, 0f);

@@ -29,12 +29,13 @@ Most commands run during the **Warmup** phase. `/votegoalies` is the exception �
 | `/spawnpuck` (`/s`) | Spawn a puck above your stick. |
 | `/backpass` (`/bp`) | Spawn a puck behind you that passes onto your stick. |
 | `/pass` | Set a pass position with your blade — a puck shooter appears there and feeds you. Run again to fire one. `fast` / `slow` / `lob` modes. |
+| `/pass <speed>` | Set your pass speed to any number from 8 to `MaxPassSpeed` (60 by default); normal is 22, `slow` is 14 and `fast` is 30. Only the speed changes: the pass point stays where it is and no puck is fired. A number outside the range is set to the nearest limit, and the reply says so. |
 | `/unpass` | Clear the saved pass position and remove the shooter. |
 | `/pop` | Pop the last puck you touched upward. |
 | `/cones` | 5 frozen cones in a line for stickhandling. |
 | `/minefield` | 10 frozen cones scattered around you. |
 | `/clearcones` / `/clearminefield` | Remove your cones. |
-| `/mininet` (`/net`) | Drop a mini net ahead of you for shooting practice. One per player — it eats any puck it catches. |
+| `/mininet` (`/net`) | Drop a mini net ahead of you for shooting practice. One per player. Pucks stay where they land. |
 | `/clearmininet` (`/clearnet`) | Remove your mini net. |
 
 ### Cone asset
@@ -104,27 +105,23 @@ underneath, whose own collider is switched off. It stands exactly where passes
 spawn, so anything solid there would knock every pass off course the moment it
 appeared. `/unpass` removes it.
 
-**Mini net.** 1.2 m × 0.8 m, dropped 7 m ahead of you, one per player — running
-`/mininet` again moves it rather than adding a second. Posts and crossbar are solid
-so pucks ring off them, and pucks stay where they land (no trigger).
+**Mini net.** About 1 m × 0.5 m (`MiniNetScale`), dropped 7 m ahead of you, one per
+player — running `/mininet` again moves it rather than adding a second. Posts and
+crossbar are solid so pucks ring off them, and pucks stay where they land (no trigger).
 
-It first tries to build itself from a scaled copy of the rink's own net, and falls
-back to a procedural frame when it can't. **On the stock rink it can't**, and the
-reason is worth recording so nobody retries it:
+It is a scaled-down rebuild of the rink's own net, and falls back to a procedural
+frame when that can't be done. Three traps found the hard way, kept here because each
+produces a result that looks like something else entirely:
 
 - The frame (`Goal Blue/goal/Goal Frame`) is a **statically batched** renderer. Its
-  geometry is baked into a combined mesh at its original world position, so a copy
-  keeps drawing over at the real net however you move or scale it. You get a mini
-  net with no frame. Nothing a plugin can do fixes that, so `IsStaticBatched` checks
-  for it up front and hands over to the procedural net.
-
-Two other traps found the hard way, kept here because both produce results that look
-like something else entirely:
-
+  geometry is baked into a combined mesh at its original world position, so a plain
+  copy keeps drawing over at the real net however you move or scale it.
+  `BatchedPartDrawer` draws the frame's slice of that mesh itself, with the original
+  position taken out.
 - Under `goal` sit four **deliberately inactive** proxy meshes (`Goal Net`,
-  `Goal Net Collider`, `Goal Player Collider`, `Goal Trigger`) — editor
-  visualisations with no usable material. Anything that switches them on paints four
-  magenta slabs straight over the frame.
+  `Goal Net Collider`, `Goal Player Collider`, `Goal Trigger`). Anything that draws
+  them paints slabs straight over the frame: magenta for the ones with no usable
+  material, solid white for `Goal Net`, which has one.
 - The goal's colliders reach far past the net (the player zone and crease), so
   folding them into a bounds measurement gives something like 9.8 × 2.0 × **35.0 m**
   and an alignment shift to match — the net ends up across the rink and hovering.
@@ -137,32 +134,46 @@ Like the cones, nets stop pucks but not players or sticks.
 
 **F3** opens the practice menu. Esc, F3 again, or a click outside closes it.
 
-It's styled to match Ponce Arena's panel — same centred modal geometry, palette,
-section/row/tab construction and game-font enforcement — so a server running both
-doesn't feel like two different mods.
+It looks like one of the game's own windows: the same blurred glass, square corners,
+font and text sizes, with tabs and buttons that turn white under the pointer. Whatever is
+open, on or bound is red, the mod's own colour. The glass (`src/Glass.cs`) wears the
+game's own style classes, so a game update that restyles its panels restyles this one too.
 
-Three tabs:
+Four tabs:
 
 - **Actions** — the default. Every command as a button you can just click, grouped
   by what it's for, with its bound key shown on the tile. Nothing needs to be bound
   and nothing needs typing in chat. The panel stays open on a click, so you can lay
   a whole drill out — cones, then traffic, then a goalie — in one visit.
-- **Binds** — the same commands as detail rows: description, bind chips, a **BIND**
-  button, and a **RUN** button. A command can hold more than one bind; the `×` on a
-  chip removes it.
+- **Binds** — the same commands as rows: what each one does, the keys bound to it,
+  **BIND** and **CLEAR**. BIND waits for a key, a mouse button or a combination and adds
+  it, so a command can hold more than one. CLEAR takes them all off that command.
+- **Prop Wheel** — which slices are on the prop wheel, in what order and on which page.
+  See [Arranging the wheel](#arranging-the-wheel).
 - **Server** — what this install has enabled, plus the limits and behaviour flags.
 
-Both tabs are built from one catalogue, so anything bindable is also clickable.
+**Pass speed** has a `−` / `+` stepper on both of the first two tabs: under the Puck
+spawning tiles on Actions, and on the Pass row on Binds. One click moves it by 1,
+Shift-click by 5. It starts at 22 (normal), is saved with your binds, and is sent to
+the server as `/pass <speed>` a moment after you stop clicking, so a run of clicks is
+one line of chat. A server forgets your speed when you leave, so after a reconnect the
+menu sends it again just before the first pass you fire from a tile or a bind. The
+stepper's top end is your own install's `MaxPassSpeed`; a server with a lower cap sets
+its cap instead and tells you.
+
+Keys are drawn the way the game draws them in its own settings. Actions and Binds are
+built from one catalogue, so anything bindable is also clickable.
 Commands the config has switched off are marked `OFF`, dimmed, and their buttons
 disabled — a disabled command no-ops server-side, so the menu doesn't pretend
 otherwise.
 
 Binds are saved to `config/ModHub/MaxPractice/MaxPractice.Keybinds.json` and fire
-without the menu open (never while chat is focused). A command can hold more than
-one bind; the `×` on a chip removes it.
+without the menu open (never while chat is focused). A bind is one key, or several
+held together, with or without Ctrl, Shift and Alt. Esc and F3 stay the menu's own.
 
-While the menu is up, MaxPractice sets the game's `isMouseRequired` UI state so
-skating input stops — previously you could steer your player through the menu.
+While the menu is up the game counts it as one of its own views
+(`src/MenuInputBlock.cs`), so it frees the mouse, stops skating input and darkens the
+rink behind the panel.
 
 MaxPractice no longer registers with `PonceMods.Shared.ModMenuHub`. On first run
 after updating it unregisters itself once, so it doesn't leave a dead **MAX
@@ -175,13 +186,14 @@ it has three pages:
 
 | Page | Slices |
 |---|---|
-| **Props** | The game's cone and puck shooter, then Passer, Frozen Cones, Minefield and Mini Net. The middle reads **Remove All**: right-click it to clear every prop you have out. |
+| **Props** | The game's puck shooter and cone, then Passer, Frozen Cones, Minefield and Mini Net. The middle reads **Remove All**: right-click it to clear every prop you have out. |
 | **Goalies & Traffic** | Red Goalie, Blue Goalie, Traffic, Record Traffic, Save Practice (goalies only) and Tip Practice. |
 | **Rinks & Teleports** | Main Rink, each practice rink, New Rink, then Centre Ice, Red Net and Blue Net. |
 
 Change page with the arrows beside the wheel, the **Left/Right arrow keys**, or the
 **mouse wheel**. Paging wraps round, and the wheel reopens on the last page you used.
-The page name and a dot for each page sit under the wheel.
+The page name and a dot for each page sit under the wheel. Each rink carries its number
+at centre ice, red on the one you're on.
 
 Left-click a slice, or let go of Use over it, to run its command, exactly as if you
 had typed it. Right-click takes that thing away again: the props of that kind, the
@@ -196,11 +208,41 @@ server running this version, with at least one of their features enabled. A newe
 client on an older server sees the Props page only, and an older client on a newer
 server sees the props as before.
 
-How it works: the wheel normally draws `PropCatalog`'s list of player-spawnable props.
+#### Arranging the wheel
+
+The pages above are how the wheel comes. The menu's **Prop Wheel** tab lists everything
+on them in wheel order, each with its picture from the wheel, and lets you change it:
+
+- **Drag a row** to move it, on its own page or to another one.
+- **1**, **2** and **3** send it to the end of that page.
+- **HIDE** takes it off the wheel and keeps its place for **SHOW**.
+- **RESET WHEEL** puts everything back the way it came.
+
+The game's own puck shooter and cone can be moved and hidden like the rest, and the
+practice rinks go together as one row. A page holds up to 10 rows, the wheel skips a page
+with nothing on it, and Remove All is on every page that has a prop. Hide everything and
+you get the game's own wheel.
+
+The arrangement is yours alone: it changes nobody else's wheel, and it comes along to
+every MaxPractice server. It is saved as you make it, to
+`config/ModHub/MaxPractice/MaxPractice.Wheel.json` (`src/PropWheelPlan.cs`). A slice that
+a later version adds turns up in its usual place.
+
+#### How it works
+
+The wheel normally draws `PropCatalog`'s list of player-spawnable props.
 Prefixes on `UIPropWheel.Render` and `GetHoveredProp` hand it the current page instead,
 so the game's own list is never modified, and nothing else that reads it (the server's
-prop spawner included) ever sees a practice slice. See `src/PropWheel.cs`,
-`src/PropWheelPager.cs` and `src/PropWheelIcons.cs`.
+prop spawner included) ever sees a practice slice. See `src/PropWheel.cs` and
+`src/PropWheelPager.cs`.
+
+The pictures of everything but the props are built from the game's own players, sticks,
+pucks and nets (`src/PropWheelModels.cs`), standing on ice drawn for that size
+(`src/PropWheelIce.cs`). Each has its own camera (`src/PropWheelPicture.cs`).
+
+`src/PropWheelLayout.cs` gives a page one picture size, the biggest at which every slice's
+picture and name still fit inside its wedge. On a crowded page it also writes the names
+smaller, or on two lines.
 
 ### Teleports
 
@@ -218,7 +260,7 @@ Tap your stick on the ice 3 times to trigger an action — useful when you can't
 
 | Command | Description |
 |---|---|
-| `/tappass` | Tap 3x → pass from your saved pass position. |
+| `/tappass` | Tap 3x → pass from your saved pass position. `fast` / `slow`, or a number for any speed (`/tappass 28`). |
 | `/tapspawn` | Tap 3x → spawn a puck above your stick. |
 | `/tapyoyo` | Tap 3x → yoyo-return the last puck you shot. |
 | `/tapbackpass` | Tap 3x → backpass to yourself. |
@@ -229,7 +271,7 @@ Tap your stick on the ice 3 times to trigger an action — useful when you can't
 |---|---|
 | `/recordtraffic` | Start recording your movement. |
 | `/stoprecord` | Save the recording. |
-| `/traffic` | Spawn an AI traffic skater. Plays back your recording if one exists. |
+| `/traffic` | Spawn an AI traffic skater where you stand, once you have skated clear. Plays back your recording if one exists. |
 | `/cleartraffic` | Remove all your traffic. `/cleartraffic1`, `/cleartraffic2`, … remove a specific one. |
 
 ### Yoyo / utilities
@@ -253,7 +295,7 @@ Extra copies of the arena's rink, so a group can run drills without three other 
 | `/rink new` | Move to the lowest-numbered empty rink, building it if it isn't up. |
 | `/mainrink` | Go back to the arena rink. |
 
-You keep your spot on the sheet when you move — step across at the blue line and you arrive at the blue line. Cones, mini nets, pucks and traffic stay behind on the rink you left; `/saveprac` and `/tipprac` shoot at the net on whichever sheet you're standing on.
+You keep your spot on the sheet when you move — step across at the blue line and you arrive at the blue line. Cones, mini nets, pucks and traffic stay behind on the rink you left; `/saveprac` and `/tipprac` shoot at the net on whichever sheet you're standing on, and a running drill moves with you. `/pass` from another rink sets a new pass position there, and recorded traffic plays on the rink you're on.
 
 #### The minimap follows you
 
@@ -289,7 +331,7 @@ Sheets are a warmup feature. When the phase leaves warmup everyone is pulled bac
 
 A sheet's nets run the **same** `WarmupGoalTriggerHandler` the arena's nets do, not a copy of it — same delay before the puck is eaten, same replacement puck, same phase checks — with the replacement dropped at that sheet's centre ice and the puck-count check scoped to that sheet. Only the arena rink reports goals to the AI goalies, since that's where they stand.
 
-An empty sheet comes down on its own after `RinkSheetIdleTimeoutSeconds` (30 s). The clock starts the moment the last player leaves — occupancy is re-checked immediately on a rink change or a disconnect rather than on the next poll — and rebuilding takes about ten milliseconds, so the timeout only has to be long enough to survive a respawn. Anyone still detected on a sheet when it comes down is moved back to the arena rink first and told why.
+An empty sheet comes down on its own after `RinkSheetIdleTimeoutSeconds` (30 s). The clock starts the moment the last player leaves — occupancy is re-checked immediately on a rink change or a disconnect rather than on the next poll — and rebuilding takes about ten milliseconds, so the timeout only has to be long enough to survive a respawn. Anyone still detected on a sheet when it comes down is moved back to the arena rink first and told why. Props, traffic and pucks left on it are cleared, and stop counting against their owners' limits.
 
 #### Nothing bleeds between sheets
 
@@ -390,7 +432,7 @@ A config file is auto-generated at `<puck-install>/config/maxpractice.json` on f
 
 ```jsonc
 {
-  "ConfigVersion": 9,
+  "ConfigVersion": 14,
 
   // Practice sheets (extra rinks, built on demand)
   "EnableRinkSheets": true,
@@ -412,6 +454,8 @@ A config file is auto-generated at `<puck-install>/config/maxpractice.json` on f
   "TrafficPerPlayer": 1,
   "SavePracDurationSeconds": 120,
   "MaxPucksBeforeCleanup": 30,
+  "MaxPassSpeed": 60,                  // fastest /pass <speed>, in m/s (slowest is 8).
+                                       // Also holds /pass fast and /tappass fast
 
   // Goalie AI
   "GoalieAIPersistDuringGame": false,  // always-on AI through every phase
@@ -427,7 +471,7 @@ A config file is auto-generated at `<puck-install>/config/maxpractice.json` on f
   "EnableMiniNet": true,               // allow /mininet
   "EnableTeleport": true,              // allow /tp center|red|blue
   "MiniNetsPerPlayer": 1,              // 0 disables
-  "MiniNetScale": 0.55,                // fraction of the game net's size
+  "MiniNetScale": 0.275,               // fraction of the game net's size
 
   // Anti-grief
   "ClearCommandCooldownSeconds": 30,   // per-player cooldown shared across all

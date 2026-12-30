@@ -15,6 +15,11 @@ namespace MaxPractice
         // Command keybinds stored as "command:key" pairs
         // e.g., "/spawnpuck:G", "/backpass:H", "/pop:P"
         public List<string> commandBinds = new List<string>();
+
+        // The pass speed picked on the F3 menu's stepper, in m/s. Lives with the binds
+        // because it is the same kind of thing: this player's own setting, on their own
+        // machine. A file written before this existed has no such key and reads as normal.
+        public float passSpeed = PracticeConstants.PassSpeedNormal;
     }
 
     public static class MaxPracticeKeybindManager
@@ -24,7 +29,7 @@ namespace MaxPractice
         private static string GameDir => Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
         private static string ConfigDir => Path.Combine(GameDir, "config");
         private static string ModHubDir => Path.Combine(ConfigDir, "ModHub");
-        private static string MaxPracticeDir => Path.Combine(ModHubDir, "MaxPractice");
+        internal static string MaxPracticeDir => Path.Combine(ModHubDir, "MaxPractice");
         private static string BindsPath => Path.Combine(MaxPracticeDir, "MaxPractice.Keybinds.json");
 
         // Parsed keybind lookup: KeyCode -> command string
@@ -94,12 +99,35 @@ namespace MaxPractice
                     Config = JsonUtility.FromJson<MaxPracticeKeybindConfig>(File.ReadAllText(BindsPath)) ?? new MaxPracticeKeybindConfig();
                 if (Config == null) Config = new MaxPracticeKeybindConfig();
                 if (Config.commandBinds == null) Config.commandBinds = new List<string>();
+                Config.passSpeed = SanitizePassSpeed(Config.passSpeed);
+
+                // As the menu would write them today, which is also how it shows them.
+                for (int i = 0; i < Config.commandBinds.Count; i++)
+                {
+                    if (ParseCommandEntry(Config.commandBinds[i], out string cmd, out string spec) && TryParseChord(spec, out KeyChord kc))
+                        Config.commandBinds[i] = cmd + ":" + ChordToString(kc);
+                }
             }
             catch (Exception e)
             {
                 Debug.LogError($"[MaxPractice] Failed to load keybind config: {e}");
                 Config = new MaxPracticeKeybindConfig();
             }
+        }
+
+        /// <summary>
+        /// A stored pass speed as the menu may use it. Anything that is not a speed the
+        /// menu could have written - a missing key that came back as 0, a hand-edited
+        /// value out of range, NaN - reads as normal rather than being pulled to the
+        /// nearest limit, so a damaged file gives the default and not the slowest pass.
+        /// </summary>
+        public static float SanitizePassSpeed(float stored)
+        {
+            if (float.IsNaN(stored)
+                || stored < PracticeConstants.PassSpeedMin
+                || stored > PracticeConstants.PassSpeedHardMax)
+                return PracticeConstants.PassSpeedNormal;
+            return stored;
         }
 
         public static void SaveConfig()
@@ -114,7 +142,7 @@ namespace MaxPractice
             catch (Exception e) { Debug.LogException(e); }
         }
 
-        private static void AtomicWrite(string path, string content)
+        internal static void AtomicWrite(string path, string content)
         {
             var tmp = path + ".tmp";
             File.WriteAllText(tmp, content);
@@ -169,6 +197,27 @@ namespace MaxPractice
             return displaced;
         }
 
+        /// <summary>The chords a command is bound to, oldest first.</summary>
+        internal static List<KeyChord> ChordsOf(string command)
+        {
+            var chords = new List<KeyChord>();
+            foreach (string entry in Config.commandBinds)
+            {
+                if (ParseCommandEntry(entry, out string cmd, out string spec) &&
+                    string.Equals(cmd, command, StringComparison.OrdinalIgnoreCase) && TryParseChord(spec, out KeyChord chord))
+                    chords.Add(chord);
+            }
+            return chords;
+        }
+
+        /// <summary>Take every key off a command, and save.</summary>
+        internal static void ClearCommand(string command)
+        {
+            int removed = Config.commandBinds.RemoveAll(entry =>
+                ParseCommandEntry(entry, out string cmd, out _) && string.Equals(cmd, command, StringComparison.OrdinalIgnoreCase));
+            if (removed > 0) SaveConfig();
+        }
+
         private static bool ParseCommandEntry(string raw, out string command, out string keySpec)
         {
             command = null; keySpec = null;
@@ -199,7 +248,7 @@ namespace MaxPractice
                 if (up == "SHIFT") { shift = true; continue; }
                 if (up == "ALT" || up == "OPTION" || up == "OPT") { alt = true; continue; }
 
-                if (TryParseKeyCode(token, out var parsed))
+                if (TryParseKeyCode(token, out var parsed) && !IsGhostDigit(token, ctrl, shift, alt))
                     keys.Add(parsed);
             }
 
@@ -215,6 +264,22 @@ namespace MaxPractice
             keys.Sort((a, b) => a.CompareTo(b));
             kc = new KeyChord { Keys = keys.ToArray(), Ctrl = ctrl, Shift = shift, Alt = alt };
             return true;
+        }
+
+        /// <summary>
+        /// A digit nobody pressed. The menu used to read the keys 1 to 9 as the ones after them in
+        /// the Input System's list, which start with the modifiers, so Shift+G was saved as
+        /// "Shift+Alpha1+G". Digits are saved as "1" now, so the long name is always an old one.
+        /// </summary>
+        private static bool IsGhostDigit(string token, bool ctrl, bool shift, bool alt)
+        {
+            switch (token.ToUpperInvariant())
+            {
+                case "ALPHA1": case "ALPHA2": return shift;
+                case "ALPHA3": case "ALPHA4": return alt;
+                case "ALPHA5": case "ALPHA6": return ctrl;
+                default: return false;
+            }
         }
 
         public static bool IsModifierKey(KeyCode k)
@@ -279,6 +344,8 @@ namespace MaxPractice
 
         public static string GetFriendlyKeyName(KeyCode k)
         {
+            if (k >= KeyCode.Alpha0 && k <= KeyCode.Alpha9) return (k - KeyCode.Alpha0).ToString();
+
             switch (k)
             {
                 case KeyCode.Mouse0: return "LMB";
@@ -355,7 +422,7 @@ namespace MaxPractice
             if (kc.Keys != null && kc.Keys.Length > 0)
                 result += string.Join("+", kc.Keys.Select(GetFriendlyKeyName).ToArray());
 
-            return result;
+            return result.TrimEnd('+');   // a modifier on its own
         }
     }
 }

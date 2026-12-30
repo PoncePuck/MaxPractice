@@ -145,6 +145,18 @@ public static class PracticeCommandPatch
             MaxPracticePlugin.LastClearCommandTime[senderSteam] = Time.realtimeSinceStartup;
     }
 
+    /// <summary>
+    /// What to add after a pass speed when the one asked for was out of range, so the
+    /// player is told the speed they got is not the speed they typed. Empty when it was
+    /// taken as given. <paramref name="limit"/> is YoyoManager.SetPassSpeed's.
+    /// </summary>
+    private static string PassSpeedLimitNote(int limit)
+    {
+        if (limit > 0) return ", the maximum on this server";
+        if (limit < 0) return ", the minimum";
+        return "";
+    }
+
     private static string TeamColor(Player p)
     {
         if (p == null) return GREY;
@@ -160,6 +172,29 @@ public static class PracticeCommandPatch
     {
         try
         {
+            // /pass <speed> - set the pass speed and nothing else: no puck, and the pass
+            // point and its lob setting stay exactly as they are.
+            //
+            // Answered ahead of the warmup gate because all it does is store a number. The
+            // F3 menu sends this when its stepper moves and treats the server as told from
+            // then on, so a refusal here would leave the two disagreeing until the player
+            // reconnected, with nothing on screen to say so.
+            if (cmd == "/pass" && parts.Length > 1
+                && MaxPractice.YoyoManager.TryParsePassSpeed(parts[1], out float askedSpeed))
+            {
+                if (!cfg.EnablePass)
+                    return false;
+
+                float setSpeed = MaxPractice.YoyoManager.SetPassSpeed(senderSteam, askedSpeed, out int speedLimit);
+                bool hasPoint = MaxPractice.YoyoManager.PlayerPassSettings.ContainsKey(senderSteam);
+
+                SendPrivate(ui, clientId,
+                    GREEN + "Pass speed set to " + B + MaxPractice.YoyoManager.FormatPassSpeed(setSpeed) + EB + EC +
+                    WHITE + PassSpeedLimitNote(speedLimit) + "." +
+                    (hasPoint ? "" : " Use /pass to set your pass point.") + EC);
+                return false;
+            }
+
             var gm = Game.GameManager;
             if (gm == null || gm.Phase != GamePhase.Warmup)
             {
@@ -201,22 +236,27 @@ public static class PracticeCommandPatch
                 SendPrivate(ui, clientId, WHITE + "/dummy" + EC + GREY + " - Toggle AI goalie for your team" + EC);
                 SendPrivate(ui, clientId, WHITE + "/minefield" + EC + GREY + " - Scatter 10 cones around you for stickhandling" + EC);
                 SendPrivate(ui, clientId, WHITE + "/cones" + EC + GREY + " - Spawn 5 cones in a line in front of you" + EC);
-                SendPrivate(ui, clientId, WHITE + "/mininet" + EC + GREY + " - Spawn a mini net for shooting practice (eats pucks)" + EC);
+                SendPrivate(ui, clientId, WHITE + "/mininet" + EC + GREY + " - Spawn a mini net for shooting practice" + EC);
                 SendPrivate(ui, clientId, WHITE + "/clearmininet" + EC + GREY + " - Remove your mini net" + EC);
                 SendPrivate(ui, clientId, WHITE + "/spawnpuck (/s)" + EC + GREY + " - Spawn a puck above your stick" + EC);
                 SendPrivate(ui, clientId, WHITE + "/backpass (/bp)" + EC + GREY + " - Spawn puck behind you that passes to your stick" + EC);
                 SendPrivate(ui, clientId, WHITE + "/recordtraffic" + EC + GREY + " - Start recording your movement for traffic" + EC);
                 SendPrivate(ui, clientId, WHITE + "/stoprecord" + EC + GREY + " - Stop recording and save for /traffic" + EC);
-                SendPrivate(ui, clientId, WHITE + "/traffic" + EC + GREY + " - Spawn traffic (5s delay, plays recording if exists)" + EC);
+                SendPrivate(ui, clientId, WHITE + "/traffic" + EC + GREY + " - Spawn traffic (3s delay, plays recording if exists)" + EC);
                 SendPrivate(ui, clientId, WHITE + "/cleartraffic" + EC + GREY + " - Remove all traffic dummies" + EC);
                 SendPrivate(ui, clientId, WHITE + "/clearpucks" + EC + GREY + " - Clear all pucks and spawn one per player" + EC);
                 SendPrivate(ui, clientId, WHITE + "/infinitestamina (/is)" + EC + GREY + " - Toggle infinite stamina" + EC);
                 SendPrivate(ui, clientId, WHITE + "/yoyo" + EC + GREY + " - Yank stick back after a shot to return puck to blade" + EC);
                 SendPrivate(ui, clientId, WHITE + "/pass [fast|slow|lob]" + EC + GREY + " - Set pass point, then /pass to spawn passes" + EC);
+                SendPrivate(ui, clientId, WHITE + "/pass [speed]" + EC + GREY + " - Set your pass speed (" +
+                    MaxPractice.YoyoManager.FormatPassSpeed(PracticeConstants.PassSpeedMin) + "-" +
+                    MaxPractice.YoyoManager.FormatPassSpeed(MaxPractice.YoyoManager.MaxPassSpeed) +
+                    ", normal is " + MaxPractice.YoyoManager.FormatPassSpeed(PracticeConstants.PassSpeedNormal) +
+                    "). The pass point stays where it is" + EC);
                 SendPrivate(ui, clientId, WHITE + "/pass here" + EC + GREY + " - Move the pass point and shooter to your blade, keeping your speed" + EC);
                 SendPrivate(ui, clientId, WHITE + "/unpass" + EC + GREY + " - Clear pass point" + EC);
                 SendPrivate(ui, clientId, WHITE + "/pop" + EC + GREY + " - Pop the last puck you touched upward" + EC);
-                SendPrivate(ui, clientId, WHITE + "/tappass [fast|slow]" + EC + GREY + " - Toggle tap pass (tap stick 3x for pass)" + EC);
+                SendPrivate(ui, clientId, WHITE + "/tappass [fast|slow|speed]" + EC + GREY + " - Toggle tap pass (tap stick 3x for pass)" + EC);
                 SendPrivate(ui, clientId, WHITE + "/tapspawn" + EC + GREY + " - Toggle tap spawn (tap stick 3x to spawn puck)" + EC);
                 SendPrivate(ui, clientId, WHITE + "/tapyoyo" + EC + GREY + " - Toggle tap yoyo (tap stick 3x to return puck)" + EC);
                 if (RinkSheets.Enabled)
@@ -440,7 +480,7 @@ public static class PracticeCommandPatch
                 Vector3 passVelocity;
                 if (MaxPractice.YoyoManager.Instance != null)
                 {
-                    Vector3? ballisticVel = MaxPractice.YoyoManager.Instance.CalculateBallisticVelocityPublic(behindPlayer, stickPos, PracticeConstants.BackpassSpeed, false);
+                    Vector3? ballisticVel = MaxPractice.YoyoManager.Instance.CalculateBallisticVelocityPublic(behindPlayer, stickPos, PracticeConstants.BackpassSpeed);
                     passVelocity = ballisticVel ?? (stickPos - behindPlayer).normalized * PracticeConstants.BackpassSpeed;
                 }
                 else
@@ -464,8 +504,10 @@ public static class PracticeCommandPatch
 
             // /pass - Set pass position at stick blade, or spawn pass if already set
             // /pass fast - Set fast speed (30)
-            // /pass slow - Set slow speed (14)  
-            // /pass [no arg] - Normal speed (22) or spawn pass if position set
+            // /pass slow - Set slow speed (14)
+            // /pass [no arg] - The player's own speed (normal, 22, until they pick one) or
+            //                  spawn pass if position set
+            // /pass <speed> - handled at the top of this method, ahead of the warmup gate
             if (cmd == "/pass")
             {
                 if (!cfg.EnablePass)
@@ -488,7 +530,7 @@ public static class PracticeCommandPatch
                 {
                     Vector3 bladePos = player.Stick.BladeHandlePosition;
 
-                    float speed = 22f;
+                    float speed = MaxPractice.YoyoManager.GetPreferredPassSpeed(senderSteam);
                     bool lob = false;
                     if (MaxPractice.YoyoManager.PlayerPassSettings.TryGetValue(senderSteam, out var previous) && previous != null)
                     {
@@ -510,7 +552,7 @@ public static class PracticeCommandPatch
 
                     bool shooterHere = PracticeHelpers.SetShooter(senderSteam, bladePos, player.PlayerBody.transform.position);
                     if (shooterHere)
-                        SendPrivate(ui, clientId, GREEN + "Spawned a Passer. Use /pass, or /pass fast|slow|lob to change speed." + EC);
+                        SendPrivate(ui, clientId, GREEN + "Spawned a Passer. Use /pass, or /pass fast|slow|lob to change speed. /pass 25 sets any speed." + EC);
                     else
                         SendPrivate(ui, clientId, RED + "Could not stand the shooter up." + WHITE + " The pass point itself is saved either way, so passes still work. They just fire from the blade point instead of the machine." + EC);
                     return false;
@@ -519,7 +561,14 @@ public static class PracticeCommandPatch
                 // Check if setting speed or position
                 if (speedArg == "fast" || speedArg == "slow" || speedArg == "lob")
                 {
-                    float speed = speedArg == "fast" ? 30f : (speedArg == "slow" ? 14f : 18f);
+                    float presetSpeed = speedArg == "fast" ? PracticeConstants.PassSpeedFast
+                                      : (speedArg == "slow" ? PracticeConstants.PassSpeedSlow : PracticeConstants.PassSpeedLob);
+                    // Held to the server's range like any other speed, or MaxPassSpeed would
+                    // cap /pass 30 and still let /pass fast through.
+                    float speed = MaxPractice.YoyoManager.ClampPassSpeed(presetSpeed);
+                    string speedLabel = speed == presetSpeed
+                        ? speedArg
+                        : speedArg + ", held to " + MaxPractice.YoyoManager.FormatPassSpeed(speed) + " on this server";
                     Vector3 bladePos = player.Stick.BladeHandlePosition;
                     
                     MaxPractice.YoyoManager.PlayerPassSettings[senderSteam] = new MaxPractice.YoyoManager.PassSettings
@@ -530,24 +579,27 @@ public static class PracticeCommandPatch
                     };
                     
                     bool shooterUp = PracticeHelpers.SetShooter(senderSteam, bladePos, player.PlayerBody.transform.position);
-                    SendPrivate(ui, clientId, GREEN + $"Pass position set! Speed: {speedArg}. Use /pass to spawn passes." + EC);
+                    SendPrivate(ui, clientId, GREEN + $"Pass position set! Speed: {speedLabel}. Use /pass to spawn passes." + EC);
                     if (!shooterUp)
                         SendPrivate(ui, clientId, RED + "Could not stand the shooter up." + WHITE + " The pass point itself is saved either way, so passes still work. They just fire from the blade point instead of the machine." + EC);
                     return false;
                 }
                 
-                // Check if we have a saved position
-                if (!MaxPractice.YoyoManager.PlayerPassSettings.TryGetValue(senderSteam, out var settings))
+                // Check if we have a saved position. One on another rink is no use from here,
+                // so it moves to this one.
+                if (!MaxPractice.YoyoManager.PlayerPassSettings.TryGetValue(senderSteam, out var settings)
+                    || !RinkSheets.OnSameSheet(settings.PassFromPosition, player.PlayerBody.transform.position))
                 {
-                    // No position saved - save current position with normal speed
+                    // No position saved - save current position at the player's own speed,
+                    // which is normal until they have picked one with /pass <speed>
                     Vector3 bladePos = player.Stick.BladeHandlePosition;
                     MaxPractice.YoyoManager.PlayerPassSettings[senderSteam] = new MaxPractice.YoyoManager.PassSettings
                     {
                         PassFromPosition = bladePos,
-                        Speed = 22f
+                        Speed = MaxPractice.YoyoManager.GetPreferredPassSpeed(senderSteam)
                     };
                     bool shooterUp2 = PracticeHelpers.SetShooter(senderSteam, bladePos, player.PlayerBody.transform.position);
-                    SendPrivate(ui, clientId, GREEN + "Pass position set! Use /pass again to spawn passes, or /pass fast|slow|lob to change speed." + EC);
+                    SendPrivate(ui, clientId, GREEN + "Pass position set! Use /pass again to spawn passes, or /pass fast|slow|lob to change speed. /pass 25 sets any speed." + EC);
                     if (!shooterUp2)
                         SendPrivate(ui, clientId, RED + "Could not stand the shooter up." + WHITE + " The pass point itself is saved either way, so passes still work. They just fire from the blade point instead of the machine." + EC);
                     return false;
@@ -605,6 +657,22 @@ public static class PracticeCommandPatch
                 {
                     return false;
                 }
+                // /tappass <speed> - a number is a speed, never a toggle. Read first so that
+                // sending one while tap pass is already on changes the speed instead of
+                // switching the thing off, which is what any other argument does there.
+                float tapAskedSpeed = 0f;
+                bool tapHasSpeed = parts.Length > 1
+                    && MaxPractice.YoyoManager.TryParsePassSpeed(parts[1], out tapAskedSpeed);
+
+                if (tapHasSpeed && MaxPractice.YoyoManager.PlayerTapPassSettings.ContainsKey(senderSteam))
+                {
+                    float tapSetSpeed = MaxPractice.YoyoManager.SetPassSpeed(senderSteam, tapAskedSpeed, out int tapSpeedLimit);
+                    SendPrivate(ui, clientId,
+                        GREEN + "Tap pass speed set to " + B + MaxPractice.YoyoManager.FormatPassSpeed(tapSetSpeed) + EB + EC +
+                        WHITE + PassSpeedLimitNote(tapSpeedLimit) + "." + EC);
+                    return false;
+                }
+
                 // Check if already enabled - toggle off
                 if (MaxPractice.YoyoManager.PlayerTapPassSettings.ContainsKey(senderSteam))
                 {
@@ -637,17 +705,30 @@ public static class PracticeCommandPatch
                     .TryGetValue(senderSteam, out var sharedPass);
 
                 string speedArg = "normal";
-                float speed = hadPass ? sharedPass.Speed : 22f;
+                float speed = hadPass ? sharedPass.Speed : MaxPractice.YoyoManager.GetPreferredPassSpeed(senderSteam);
                 Vector3 bladePos = hadPass ? sharedPass.PassFromPosition : player.Stick.BladeHandlePosition;
                 bool isLob = hadPass && sharedPass.IsLob;
 
-                // An explicit speed re-aims at the blade, the same as /pass fast|slow.
-                if (parts.Length > 1)
+                if (tapHasSpeed)
+                {
+                    // A number changes the speed and nothing else, the same as /pass <speed>:
+                    // a point that is already up stays where it is, lob and all.
+                    speed = MaxPractice.YoyoManager.SetPassSpeed(senderSteam, tapAskedSpeed, out int tapLimit);
+                    speedArg = MaxPractice.YoyoManager.FormatPassSpeed(speed) + PassSpeedLimitNote(tapLimit);
+                }
+                // A named speed re-aims at the blade, the same as /pass fast|slow.
+                else if (parts.Length > 1)
                 {
                     speedArg = parts[1].ToLowerInvariant();
-                    if (speedArg == "fast") speed = 32f;
-                    else if (speedArg == "slow") speed = 14f;
-                    else { speedArg = "normal"; speed = 22f; }
+                    float namedSpeed;
+                    if (speedArg == "fast") namedSpeed = PracticeConstants.TapPassSpeedFast;
+                    else if (speedArg == "slow") namedSpeed = PracticeConstants.PassSpeedSlow;
+                    else { speedArg = "normal"; namedSpeed = PracticeConstants.PassSpeedNormal; }
+
+                    // Held to the server's range, or MaxPassSpeed would not cap this route.
+                    speed = MaxPractice.YoyoManager.ClampPassSpeed(namedSpeed);
+                    if (speed != namedSpeed)
+                        speedArg += ", held to " + MaxPractice.YoyoManager.FormatPassSpeed(speed) + " on this server";
 
                     bladePos = player.Stick.BladeHandlePosition;
                     isLob = false;
@@ -655,6 +736,10 @@ public static class PracticeCommandPatch
                 else if (hadPass)
                 {
                     speedArg = "from your pass point";
+                }
+                else if (speed != PracticeConstants.PassSpeedNormal)
+                {
+                    speedArg = MaxPractice.YoyoManager.FormatPassSpeed(speed);
                 }
 
                 // Write both so /pass and /tappass can never disagree about the point.
@@ -824,10 +909,11 @@ public static class PracticeCommandPatch
                 return false;
             }
 
-            // /traffic - spawn traffic with 5 second delay, plays recording if one exists
+            // /traffic - spawn traffic with 3 second delay, plays recording if one exists
             if (cmd == "/traffic")
             {
-                if (!cfg.EnableTraffic)
+                // A limit of zero turns the feature off, so it stays as quiet as EnableTraffic.
+                if (!cfg.EnableTraffic || cfg.TrafficPerPlayer <= 0)
                 {
                     return false;
                 }
@@ -885,7 +971,7 @@ public static class PracticeCommandPatch
                     completedRecording,
                     hasRecording));
 
-                SendPrivate(ui, clientId, GREEN + $"Traffic spawn queued{(hasRecording ? " with recording" : string.Empty)}." + EC);
+                SendPrivate(ui, clientId, GREEN + $"Traffic spawn queued{(hasRecording ? " with recording." : ". Skate clear of this spot.")}" + EC);
                 return false;
             }
 
@@ -1002,6 +1088,10 @@ public static class PracticeCommandPatch
                 PropPose.Clear();   // every prop just went, carried ones included
                 MaxPracticePlugin.PlayerShooter.Clear();
                 MaxPracticePlugin.PlayerMiniNet.Clear();
+                // The pass points go with the machines, as in /unpass. Left behind, the next
+                // /pass came out of a bare patch of ice instead of standing a new machine up.
+                MaxPractice.YoyoManager.PlayerPassSettings.Clear();
+                MaxPractice.YoyoManager.PlayerTapPassSettings.Clear();
 
                 // Count traffic before clearing
                 trafficCount = SkaterAI.AISkaters.Count;
@@ -1296,21 +1386,13 @@ public static class PracticeCommandPatch
                 return false;
             }
 
-            // /mininet - a small net for shooting practice. One per player; it
-            // swallows any puck that crosses the goal line so the ice stays clear.
+            // /mininet - a small net for shooting practice, one per player. Pucks stay
+            // where they land.
             if (cmd == "/mininet" || cmd == "/net")
             {
-                if (!cfg.EnableMiniNet)
+                // A limit of zero turns the feature off, so it stays as quiet as EnableMiniNet.
+                if (!cfg.EnableMiniNet || cfg.MiniNetsPerPlayer <= 0)
                 {
-                    return false;
-                }
-
-                // Every refusal has to come BEFORE the replacement below, or a disabled
-                // server destroys the net the player already has and only then tells them
-                // nets are off - leaving them no way to get it back.
-                if (cfg.MiniNetsPerPlayer <= 0)
-                {
-                    SendPrivate(ui, clientId, RED + "Mini nets are disabled on this server." + EC);
                     return false;
                 }
 
@@ -1545,21 +1627,8 @@ public static class PracticeCommandPatch
                     return false;
                 }
                 
-                if (MaxPracticePlugin.ActiveShooterSessions.TryGetValue(senderSteam, out var existingCoroutine))
+                if (PlayerProps.StopDrill(MaxPracticePlugin.ActiveShooterSessions, senderSteam))
                 {
-                    var gameMgr = Game.GameManager;
-                    if (gameMgr != null)
-                        gameMgr.StopCoroutine(existingCoroutine);
-                    MaxPracticePlugin.ActiveShooterSessions.Remove(senderSteam);
-                    
-                    if (MaxPracticePlugin.SpawnedPucks.ContainsKey(senderSteam))
-                    {
-                        foreach (var p in MaxPracticePlugin.SpawnedPucks[senderSteam])
-                            if (p != null && p.gameObject != null)
-                                try { UnityEngine.Object.Destroy(p.gameObject); } catch { }
-                        MaxPracticePlugin.SpawnedPucks.Remove(senderSteam);
-                    }
-                    
                     SendPrivate(ui, clientId, GREEN + "Save practice stopped." + EC);
                     return false;
                 }
@@ -1572,12 +1641,11 @@ public static class PracticeCommandPatch
                 }
 
                 bool isRedTeam = PracticeHelpers.GetPlayerTeam(player) == PlayerTeam.Red;
-                // Shoot at the net on whichever sheet the goalie is standing on, not the
-                // arena rink's - the sheets are identical, so it's the same net offset.
-                Vector3 targetGoalPos = RinkSheets.OriginForPlayer(player) +
-                                        (isRedTeam ? new Vector3(0, 0, -40.23f) : new Vector3(0, 0, 40.23f));
+                // The arena rink's net. The drill shoots at the same net on whichever sheet
+                // the goalie is standing on.
+                Vector3 net = isRedTeam ? new Vector3(0, 0, -40.23f) : new Vector3(0, 0, 40.23f);
 
-                var coroutine = gm.StartCoroutine(MaxPracticePlugin.Instance.ShooterRoutine(senderSteam, targetGoalPos));
+                var coroutine = gm.StartCoroutine(MaxPracticePlugin.Instance.ShooterRoutine(senderSteam, net));
                 MaxPracticePlugin.ActiveShooterSessions[senderSteam] = coroutine;
 
                 SendPrivate(ui, clientId, GREEN + $"Save practice started on {(isRedTeam ? "red" : "blue")} net! Pucks will shoot for 2 minutes. Use /saveprac again to stop." + EC);
@@ -1587,13 +1655,8 @@ public static class PracticeCommandPatch
             // /stopsaveprac
             if (cmd == "/stopsaveprac")
             {
-                if (MaxPracticePlugin.ActiveShooterSessions.TryGetValue(senderSteam, out var coroutine))
+                if (PlayerProps.StopDrill(MaxPracticePlugin.ActiveShooterSessions, senderSteam))
                 {
-                    var gameMgr = Game.GameManager;
-                    if (gameMgr != null)
-                        gameMgr.StopCoroutine(coroutine);
-                    MaxPracticePlugin.ActiveShooterSessions.Remove(senderSteam);
-                    MaxPracticePlugin.SpawnedPucks.Remove(senderSteam);
                     SendPrivate(ui, clientId, GREEN + "Save practice stopped." + EC);
                 }
                 else
@@ -1610,21 +1673,8 @@ public static class PracticeCommandPatch
                 {
                     return false;
                 }
-                if (MaxPracticePlugin.ActiveTipPracSessions.TryGetValue(senderSteam, out var existingCoroutine))
+                if (PlayerProps.StopDrill(MaxPracticePlugin.ActiveTipPracSessions, senderSteam))
                 {
-                    var gameMgr = Game.GameManager;
-                    if (gameMgr != null)
-                        gameMgr.StopCoroutine(existingCoroutine);
-                    MaxPracticePlugin.ActiveTipPracSessions.Remove(senderSteam);
-                    
-                    if (MaxPracticePlugin.SpawnedPucks.ContainsKey(senderSteam))
-                    {
-                        foreach (var p in MaxPracticePlugin.SpawnedPucks[senderSteam])
-                            if (p != null && p.gameObject != null)
-                                try { UnityEngine.Object.Destroy(p.gameObject); } catch { }
-                        MaxPracticePlugin.SpawnedPucks.Remove(senderSteam);
-                    }
-                    
                     SendPrivate(ui, clientId, GREEN + "Tip practice stopped." + EC);
                     return false;
                 }
@@ -1637,10 +1687,10 @@ public static class PracticeCommandPatch
                 }
 
                 bool isRedTeam = PracticeHelpers.GetPlayerTeam(player) == PlayerTeam.Red;
-                Vector3 targetGoalPos = RinkSheets.OriginForPlayer(player) +
-                                        (isRedTeam ? new Vector3(0, 0, -40.23f) : new Vector3(0, 0, 40.23f));
+                // The arena rink's net, as in /saveprac.
+                Vector3 net = isRedTeam ? new Vector3(0, 0, -40.23f) : new Vector3(0, 0, 40.23f);
 
-                var coroutine = gm.StartCoroutine(MaxPracticePlugin.Instance.TipPracRoutine(senderSteam, targetGoalPos));
+                var coroutine = gm.StartCoroutine(MaxPracticePlugin.Instance.TipPracRoutine(senderSteam, net));
                 MaxPracticePlugin.ActiveTipPracSessions[senderSteam] = coroutine;
 
                 SendPrivate(ui, clientId, GREEN + $"Tip practice started near {(isRedTeam ? "red" : "blue")} net! Stand near the crease to redirect pucks. Use /tipprac again to stop." + EC);
@@ -1650,13 +1700,8 @@ public static class PracticeCommandPatch
             // /stoptipprac
             if (cmd == "/stoptipprac")
             {
-                if (MaxPracticePlugin.ActiveTipPracSessions.TryGetValue(senderSteam, out var coroutine))
+                if (PlayerProps.StopDrill(MaxPracticePlugin.ActiveTipPracSessions, senderSteam))
                 {
-                    var gameMgr = Game.GameManager;
-                    if (gameMgr != null)
-                        gameMgr.StopCoroutine(coroutine);
-                    MaxPracticePlugin.ActiveTipPracSessions.Remove(senderSteam);
-                    MaxPracticePlugin.SpawnedPucks.Remove(senderSteam);
                     SendPrivate(ui, clientId, GREEN + "Tip practice stopped." + EC);
                 }
                 else

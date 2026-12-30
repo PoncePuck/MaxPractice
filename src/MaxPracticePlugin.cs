@@ -842,15 +842,20 @@ public class MaxPracticePlugin : IPuckPlugin
     }
 
     // Coroutine for shooting pucks at the goal
-    public IEnumerator ShooterRoutine(ulong steamId, Vector3 targetGoalPos)
+    /// <param name="mainRinkNet">
+    /// The net to shoot at, on the arena rink. Every shot goes at the same net on whichever
+    /// rink the player is on by then, so a drill follows a goalie who changes rinks instead of
+    /// firing at one that may be gone.
+    /// </param>
+    public IEnumerator ShooterRoutine(ulong steamId, Vector3 mainRinkNet)
     {
         var cfg = ConfigManager.Config;
-        ConfigManager.Dbg($"ShooterRoutine started for {steamId}, targetGoal={targetGoalPos}");
+        ConfigManager.Dbg($"ShooterRoutine started for {steamId}, net={mainRinkNet}");
         
         int shotCount = 0;
         int goalsScored = 0;
         float endTime = Time.time + cfg.SavePracDurationSeconds;
-        bool isShootingAtRedGoal = targetGoalPos.z < 0;
+        bool isShootingAtRedGoal = mainRinkNet.z < 0;
         
         if (!SpawnedPucks.ContainsKey(steamId))
             SpawnedPucks[steamId] = new List<Puck>();
@@ -874,6 +879,7 @@ public class MaxPracticePlugin : IPuckPlugin
             }
             
             shotCount++;
+            Vector3 targetGoalPos = mainRinkNet + RinkSheets.OriginForPlayer(player);
             
             bool isFastShot = UnityEngine.Random.value < PracticeConstants.FastShotChance;
             float distance = UnityEngine.Random.Range(8f, 28f);       // wide depth range
@@ -882,7 +888,7 @@ public class MaxPracticePlugin : IPuckPlugin
             // Spawn puck on the ice first (not in air)
             Vector3 spawnPos = targetGoalPos + new Vector3(
                 lateralOffset, 0.05f,
-                targetGoalPos.z > 0 ? -distance : distance);
+                isShootingAtRedGoal ? distance : -distance);
 
             // 10% grounded (zones 15-17), 90% bar-down/corners/post-in/5-hole/mid (zones 0-14)
             int targetZone = UnityEngine.Random.value < 0.10f
@@ -892,15 +898,7 @@ public class MaxPracticePlugin : IPuckPlugin
             Vector3 aimPoint = targetGoalPos + targetOffset;
 
             // Spawn puck stationary first - let it rest so goalie can see it
-            var spawnedPuck = PracticeHelpers.SpawnPuckWithCleanup(
-                spawnPos, Quaternion.identity, Vector3.zero, false);
-            
-            if (spawnedPuck != null && spawnedPuck.Rigidbody != null)
-            {
-                // Freeze puck briefly so goalie can react
-                spawnedPuck.Rigidbody.linearVelocity = Vector3.zero;
-                spawnedPuck.Rigidbody.isKinematic = true;
-            }
+            var spawnedPuck = SetDownDrillPuck(steamId, spawnPos);
             
             // Wait for rest time before shooting
             yield return new WaitForSeconds(PracticeConstants.PuckRestTimeBeforeShot);
@@ -915,15 +913,13 @@ public class MaxPracticePlugin : IPuckPlugin
             
             if (spawnedPuck != null)
             {
-                if (SpawnedPucks.ContainsKey(steamId))
-                    SpawnedPucks[steamId].Add(spawnedPuck);
-                
                 // Register puck with player so it behaves like their last touched puck immediately
                 YoyoManager.RegisterPuckForPlayer(spawnedPuck, player);
             }
             else
             {
                 // Puck was destroyed during rest, skip this shot
+                ForgetDrillPuck(steamId, spawnedPuck);
                 continue;
             }
 
@@ -948,6 +944,34 @@ public class MaxPracticePlugin : IPuckPlugin
         SendSessionResults(steamId, shotCount, goalsScored, saves, savePercentage);
     }
     
+    /// <summary>
+    /// Put a drill's next puck on the ice and hold it still until it is shot. It is the
+    /// drill's from this moment. Listed only once it was shot, a drill stopped in between
+    /// left it behind, still held, and nobody could move it.
+    /// </summary>
+    private static Puck SetDownDrillPuck(ulong steamId, Vector3 position)
+    {
+        Puck puck = PracticeHelpers.SpawnPuckWithCleanup(position, Quaternion.identity, Vector3.zero, false);
+        if (puck == null) return null;
+
+        if (puck.Rigidbody != null)
+        {
+            puck.Rigidbody.linearVelocity = Vector3.zero;
+            puck.Rigidbody.isKinematic = true;
+        }
+
+        // Missing if they had both drills going and stopped the other one.
+        if (!SpawnedPucks.TryGetValue(steamId, out List<Puck> pucks)) SpawnedPucks[steamId] = pucks = new List<Puck>();
+        pucks.Add(puck);
+        return puck;
+    }
+
+    /// <summary>A puck that was gone before it was shot. Left in the list it would count as a goal.</summary>
+    private static void ForgetDrillPuck(ulong steamId, Puck puck)
+    {
+        if (!ReferenceEquals(puck, null) && SpawnedPucks.TryGetValue(steamId, out List<Puck> pucks)) pucks.Remove(puck);
+    }
+
     private static Player FindPlayerBySteamId(ulong steamId)
     {
         return PracticeHelpers.FindPlayerBySteamId(steamId);
@@ -990,7 +1014,7 @@ public class MaxPracticePlugin : IPuckPlugin
         }
     }
 
-    private Vector3 CalculateShotVelocity(Vector3 spawnPos, Vector3 aimPoint, bool isFastShot)
+    private static Vector3 CalculateShotVelocity(Vector3 spawnPos, Vector3 aimPoint, bool isFastShot)
     {
         float speedMph = isFastShot
             ? UnityEngine.Random.Range(PracticeConstants.FastShotMinSpeedMph, PracticeConstants.FastShotMaxSpeedMph)
@@ -1011,7 +1035,8 @@ public class MaxPracticePlugin : IPuckPlugin
         float vy = (dy + 0.5f * g * T * T) / T;
 
         // Clamp vy — very low targets (5-hole) should stay flat
-        if (aimPoint.y < 0.3f)
+        // Low over the ice the puck is on: a practice rink's is not at zero.
+        if (dy < 0.25f)
             vy = Mathf.Clamp(vy, 0f, 4f);
 
         return horizontal.normalized * horizontalSpeed + Vector3.up * vy;
@@ -1069,20 +1094,20 @@ public class MaxPracticePlugin : IPuckPlugin
         return goals;
     }
 
-    // Tip practice - pucks fly through the crease area for the player to redirect
-    public IEnumerator TipPracRoutine(ulong steamId, Vector3 targetGoalPos)
+    // Tip practice - pucks fly through the crease area for the player to redirect.
+    // mainRinkNet: see ShooterRoutine.
+    public IEnumerator TipPracRoutine(ulong steamId, Vector3 mainRinkNet)
     {
-        ConfigManager.Dbg($"TipPracRoutine started for {steamId}, targetGoal={targetGoalPos}");
+        ConfigManager.Dbg($"TipPracRoutine started for {steamId}, net={mainRinkNet}");
         
         int shotCount = 0;
         int tipsScored = 0;
         float endTime = Time.time + ConfigManager.Config.SavePracDurationSeconds;
-        bool isRedGoal = targetGoalPos.z < 0;
-        float goalZ = targetGoalPos.z;
+        bool isRedGoal = mainRinkNet.z < 0;
         // Measured off the live arena so a resized rink (CompetitiveAdjustments) and the
         // practice sheets both land inside their own boards.
         float rinkXMin, rinkXMax, rinkZMin, rinkZMax;
-        MaxPractice.RinkSheets.IceBoundsAt(targetGoalPos, out rinkXMin, out rinkXMax, out rinkZMin, out rinkZMax);
+        MaxPractice.RinkSheets.IceBoundsAt(mainRinkNet, out rinkXMin, out rinkXMax, out rinkZMin, out rinkZMax);
         
         if (!SpawnedPucks.ContainsKey(steamId))
             SpawnedPucks[steamId] = new List<Puck>();
@@ -1095,9 +1120,13 @@ public class MaxPracticePlugin : IPuckPlugin
 
             shotCount++;
 
+            // Every number below is worked out as if on the arena rink, where the ice is at
+            // zero, and moved to the player's own rink when the puck goes down.
+            Vector3 rink = RinkSheets.OriginForPlayer(player);
+
             // Use the tipper's current position as the pass-through focus.
             // All spawns are from positions visible to the tipper (in front of the net, never behind it).
-            Vector3 tipperPos = player.PlayerBody.transform.position;
+            Vector3 tipperPos = player.PlayerBody.transform.position - rink;
 
             // 10% grounded, 90% mid-to-high for tip practice
             float tipH = UnityEngine.Random.value < 0.10f
@@ -1179,13 +1208,7 @@ public class MaxPracticePlugin : IPuckPlugin
             spawnPos.z = Mathf.Clamp(spawnPos.z, rinkZMin, rinkZMax);
 
             // Spawn puck stationary first so tipper can see it coming
-            var spawnedPuck = PracticeHelpers.SpawnPuckWithCleanup(spawnPos, Quaternion.identity, Vector3.zero, false);
-            
-            if (spawnedPuck != null && spawnedPuck.Rigidbody != null)
-            {
-                spawnedPuck.Rigidbody.linearVelocity = Vector3.zero;
-                spawnedPuck.Rigidbody.isKinematic = true;
-            }
+            var spawnedPuck = SetDownDrillPuck(steamId, spawnPos + rink);
             
             yield return new WaitForSeconds(PracticeConstants.TipPuckRestTime);
             
@@ -1212,13 +1235,11 @@ public class MaxPracticePlugin : IPuckPlugin
             
             if (spawnedPuck != null)
             {
-                if (SpawnedPucks.ContainsKey(steamId))
-                    SpawnedPucks[steamId].Add(spawnedPuck);
-                
                 YoyoManager.RegisterPuckForPlayer(spawnedPuck, player);
             }
             else
             {
+                ForgetDrillPuck(steamId, spawnedPuck);
                 continue;
             }
 
@@ -1229,7 +1250,7 @@ public class MaxPracticePlugin : IPuckPlugin
             {
                 yield return new WaitForSeconds(0.5f);
                 waitedTime += 0.5f;
-                tipsScored += CheckAndCleanupPucks(steamId, isRedGoal, targetGoalPos);
+                tipsScored += CheckAndCleanupPucks(steamId, isRedGoal, mainRinkNet + rink);
             }
         }
         
