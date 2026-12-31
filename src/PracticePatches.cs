@@ -517,7 +517,11 @@ public static class SkipCompTweaks_Skating
             {
                 if (theirs.DeclaringType?.Name != "ScalingTurnSpeedPatch") continue;
                 if (Harmony.GetPatchInfo(theirs)?.Owners.Contains(harmony.Id) == true) continue;
-                harmony.Patch(theirs, prefix: new HarmonyMethod(typeof(SkipCompTweaks_Skating), nameof(IsNotOurs)));
+
+                // Theirs returns nothing today. If it ever answers whether the game's own
+                // method may run, leaving it out must not answer "no" in its place.
+                string ours = theirs.ReturnType == typeof(bool) ? nameof(IsNotOursAndGameRuns) : nameof(IsNotOurs);
+                harmony.Patch(theirs, prefix: new HarmonyMethod(typeof(SkipCompTweaks_Skating), ours));
             }
         }
         catch (Exception e)
@@ -529,6 +533,47 @@ public static class SkipCompTweaks_Skating
     public static bool IsNotOurs(Movement __0)
     {
         return !FakePlayerDetector.IsAnyFakePlayerBody(__0.GetComponent<PlayerBody>());
+    }
+
+    public static bool IsNotOursAndGameRuns(Movement __0, ref bool __result)
+    {
+        if (IsNotOurs(__0)) return true;
+        __result = true;
+        return false;
+    }
+}
+
+/// <summary>
+/// What is left when SkipCompTweaks_Skating finds nothing to leave out: another pack of the
+/// CompTweaks family, or a patch of theirs under another name. Our player still can't skate
+/// then, because a prefix that throws keeps the game's own method from running, but it no
+/// longer throws into the log on every physics tick. What it threw is logged once, so that
+/// it doesn't go unnoticed the way it used to.
+/// </summary>
+[HarmonyPatch(typeof(Movement), "FixedUpdate")]
+public static class SkipCompTweaks_MovementFixedUpdatePatch
+{
+    private static bool _logged;
+
+    [HarmonyFinalizer]
+    public static Exception Finalizer(Movement __instance, Exception __exception)
+    {
+        if (__exception == null) return null;
+        try
+        {
+            PlayerBody body = __instance != null ? __instance.GetComponent<PlayerBody>() : null;
+            if (!FakePlayerDetector.IsAnyFakePlayerBody(body)) return __exception;
+
+            if (!_logged)
+            {
+                _logged = true;
+                Debug.LogWarning("[MaxPractice] AI players can't skate: another mod's patch of Movement.FixedUpdate " +
+                                 "throws for them, and the game's own method doesn't run. Logged once. " + __exception);
+            }
+            return null;
+        }
+        catch { }
+        return __exception;
     }
 }
 

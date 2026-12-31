@@ -83,6 +83,9 @@ namespace MaxPractice
 
         private bool isRedTeam;
         private Vector3 goalPos;
+        // How much wider (x) and higher (y) his net is than a regulation one: 1 unless another
+        // mod has enlarged it. Everything below that is about the size of the net grows by it.
+        private Vector2 netSize = Vector2.one;
         private bool isInitialized = false;
         private bool aiEnabled = false;
 
@@ -337,6 +340,7 @@ namespace MaxPractice
                 }
                 isRedTeam = newIsRed;
                 goalPos = GoalGeometry.Get(isRedTeam ? PlayerTeam.Red : PlayerTeam.Blue);
+                netSize = GoalGeometry.SizeFactor(isRedTeam ? PlayerTeam.Red : PlayerTeam.Blue);
             }
             catch { }
         }
@@ -922,6 +926,7 @@ namespace MaxPractice
 
         // With the puck behind the net.
         private const float GuardSide = 0.65f;
+        private const float PostAt = 0.9f;          // from the middle of a regulation net
         private const float GuardDepth = 0.6f;
         private const float GuardDownWithin = 2.5f;
 
@@ -1014,7 +1019,7 @@ namespace MaxPractice
 
             float along = Mathf.Min(PlayDepth * far / puckOut, ArcRadius);
             along = Mathf.Min(along, Mathf.Max(far - 0.5f, 0.4f));   // never out past the puck
-            float x = Mathf.Clamp(side / far * along, -PostSide, PostSide);
+            float x = Mathf.Clamp(side / far * along, -PostSide * netSize.x, PostSide * netSize.x);
             float depth = Mathf.Max(puckOut / far * along, PostDepth);
             return new Vector3(goalPos.x + x, 0f, goalPos.z + inward * depth);
         }
@@ -1042,13 +1047,13 @@ namespace MaxPractice
             ExitIdle();
             float inward = isRedTeam ? 1f : -1f;
             float side = puckPos.x - goalPos.x;
-            float x = Mathf.Clamp(side * 0.4f, -GuardSide, GuardSide);
+            float x = Mathf.Clamp(side * 0.4f, -GuardSide * netSize.x, GuardSide * netSize.x);
             Vector3 toSpot = new Vector3(goalPos.x + x, 0f, goalPos.z + inward * GuardDepth) - currentPos;
 
             Vector3 right = body.transform.right, forward = body.transform.forward;
             float beside = toSpot.x * right.x + toSpot.z * right.z;
             float ahead = toSpot.x * forward.x + toSpot.z * forward.z;
-            float toPost = Mathf.Sqrt(Mathf.Pow(Mathf.Abs(side) - 0.9f, 2f) + Mathf.Pow(puckPos.z - goalPos.z, 2f));
+            float toPost = Mathf.Sqrt(Mathf.Pow(Mathf.Abs(side) - PostAt * netSize.x, 2f) + Mathf.Pow(puckPos.z - goalPos.z, 2f));
 
             playerInput.StopInput.ServerValue = false;
             if (toPost < GuardDownWithin && Mathf.Abs(ahead) < 0.3f) HoldDown(beside, Vector3.Dot(rb.linearVelocity, right));
@@ -1067,13 +1072,14 @@ namespace MaxPractice
         {
             StopSkating();
             bool high = height > RiseHeight;
-            bool wide = Mathf.Abs(Missing(beside, sideways)) > (high ? BodyReach : PadReach);
+            float missing = Missing(beside, sideways);
+            bool wide = Mathf.Abs(missing) > (high ? BodyReach : PadReach);
 
             // A dash starts from down, also the one for a high shot. He gets up out of it.
             bool canDash = Time.time - lastDashTime > dashCooldown;
             bool down = !high || (wide && canDash);
             playerInput.SlideInput.ServerValue = down;
-            if (wide && canDash) DashTo(beside);
+            if (wide && canDash) DashTo(missing);
             GlideTo(beside);
         }
 
@@ -1082,11 +1088,17 @@ namespace MaxPractice
         {
             StopSkating();
             playerInput.SlideInput.ServerValue = true;
-            if (Mathf.Abs(Missing(beside, sideways)) > DashFrom && Time.time - lastDashTime > dashCooldown) DashTo(beside);
+            float missing = Missing(beside, sideways);
+            if (Mathf.Abs(missing) > DashFrom && Time.time - lastDashTime > dashCooldown) DashTo(missing);
             GlideTo(beside);
         }
 
-        /// <summary>What is still missing to a point beside him once he has glided out, or braked, to get as near as he can.</summary>
+        /// <summary>
+        /// What is still missing to a point beside him once he has glided out, or braked, to get
+        /// as near as he can. Its sign is the way a dash has to go, and that is not always the
+        /// side his spot is on: sliding towards it faster than he can brake he ends up past it,
+        /// and a dash towards the spot would carry him further still.
+        /// </summary>
         private static float Missing(float beside, float sideways)
         {
             float shortest = sideways / (BrakeDamping + SlideDrag);
@@ -1094,10 +1106,11 @@ namespace MaxPractice
             return beside - Mathf.Clamp(beside, Mathf.Min(shortest, longest), Mathf.Max(shortest, longest));
         }
 
-        private void DashTo(float beside)
+        /// <summary>A dash to his right for a positive number, to his left for a negative one.</summary>
+        private void DashTo(float missing)
         {
             if (!body.IsSliding) return;   // next time: he is on his way down
-            if (beside > 0f) Game.DashRight(body); else Game.DashLeft(body);
+            if (missing > 0f) Game.DashRight(body); else Game.DashLeft(body);
             lastDashTime = Time.time;
             legIn = 3;
         }
@@ -1221,7 +1234,7 @@ namespace MaxPractice
         private const float ShotTrustFrom = 1.5f;
         private const float ShotMaxSeconds = 4f;    // slower than this to the net is no shot
         private const float ShotNetHalf = 1.25f;    // this far from the middle of the net and still worth a move: post, puck and a bit
-        private const float ShotNetTop = 1.5f;
+        private const float ShotNetTop = 1.5f;      // both on a regulation net: see netSize
         private const float ShotReadTime = 0.2f;
 
         // Carried is within a metre of a blade and not going much faster or slower than its owner.
@@ -1233,7 +1246,8 @@ namespace MaxPractice
         private float watchedFor;
 
         /// <summary>
-        /// Where a shot will be when it is level with him, and in how many seconds. False for a
+        /// Where a shot will be when it is level with him, and in how many seconds: for one that
+        /// is past him already, where it crosses the goal line, and 0. False for a
         /// puck that isn't on its way to the net, and for one that somebody is carrying: that
         /// goes where the stick goes next, so it is played on the angle.
         ///
@@ -1264,14 +1278,20 @@ namespace MaxPractice
             if (closing < 0.3f || puckDepth <= 0f || puckDepth > closing * ShotMaxSeconds) return false;
 
             float xAtLine = puckPos.x + velocity.x * puckDepth / closing;
-            if (Mathf.Abs(xAtLine - goalPos.x) > ShotNetHalf) return false;
+            if (Mathf.Abs(xAtLine - goalPos.x) > ShotNetHalf * netSize.x) return false;
             float toLine = puckDepth / closing;
-            if (puckPos.y + velocity.y * toLine - 0.5f * 9.81f * toLine * toLine > ShotNetTop) return false;
+            if (puckPos.y + velocity.y * toLine - 0.5f * 9.81f * toLine * toLine > ShotNetTop * netSize.y) return false;
 
+            // Level with him already, or between him and the line: it no longer passes him
+            // anywhere, and where it is now is no path to move onto. A puck sent in along the
+            // goal line is still metres outside the post then, and he used to dash out there
+            // after it. What he can still cover is where it crosses the line.
             float goalieDepth = (currentPos.z - goalPos.z) * inward;
-            passesIn = Mathf.Max(0f, (puckDepth - goalieDepth) / closing);
-            passesAt = puckPos + velocity * passesIn;
-            passesAt.y = Mathf.Max(0f, passesAt.y - 0.5f * 9.81f * passesIn * passesIn);
+            bool stillToCome = puckDepth > goalieDepth;
+            float ahead = stillToCome ? (puckDepth - goalieDepth) / closing : toLine;
+            passesIn = stillToCome ? ahead : 0f;
+            passesAt = puckPos + velocity * ahead;
+            passesAt.y = Mathf.Max(0f, passesAt.y - 0.5f * 9.81f * ahead * ahead);
             return true;
         }
 
