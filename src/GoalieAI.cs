@@ -482,12 +482,12 @@ namespace MaxPractice
                 bool behindGoalLine = isRedTeam ? (currentPos.z < goalPos.z - 0.5f) : (currentPos.z > goalPos.z + 0.5f);
                 float depthOut = (currentPos.z - goalPos.z) * (isRedTeam ? 1f : -1f);
                 float sideOut = Mathf.Abs(currentPos.x - goalPos.x);
-                if (!goingHome && (depthOut > OutDepth || sideOut > OutSide || (sideOut > HomeSide && depthOut < PostClear)))
+                if (!goingHome && (depthOut > OutDepth || sideOut > OutSide * netSize.x || (sideOut > HomeSide * netSize.x && depthOut < PostClear)))
                 {
                     goingHome = true;
                     goingHomeSince = Time.time;
                 }
-                else if (depthOut < HomeDepth && sideOut < HomeSide) goingHome = false;
+                else if (depthOut < HomeDepth && sideOut < HomeSide * netSize.x) goingHome = false;
 
                 if (behindGoalLine)
                 {

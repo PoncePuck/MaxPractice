@@ -47,10 +47,10 @@ namespace MaxPractice
         private static Vector3 _red = new Vector3(0f, 0f, -VanillaGoalLineZ);
         private static Vector3 _blue = new Vector3(0f, 0f, VanillaGoalLineZ);
 
-        // A regulation net: from its middle to the axis of a post, and the ice to the axis of
-        // the bar. The goalie's own distances were measured on one this size.
-        private const float VanillaPostX = 0.915f;
-        private const float VanillaBarY = 1.22f;
+        // The game's own net, measured in B1692: from its middle to the axis of a post, and from
+        // the goal's pivot (on the ice) up to the axis of the bar. Much bigger than a real one.
+        private const float VanillaPostX = 1.62f;
+        private const float VanillaBarY = 1.685f;
 
         // Under this much bigger than regulation a net counts as regulation: the goalie's
         // margins cover it, and a measurement that is a little off must not move the numbers
@@ -236,32 +236,34 @@ namespace MaxPractice
         }
 
         /// <summary>
-        /// From the same capsules: the two posts and the bar. The posts are the two furthest
-        /// apart, and the bar's centre is as far above theirs as theirs are above the ice.
-        /// Centres again, so GoalThicknessScale doesn't count as a bigger net, and measured
-        /// against each other, so a net that has only been moved doesn't either.
+        /// From the capsules of the two posts and the bar. The posts are the two furthest apart,
+        /// and the bar is the highest: the posts reach below the ice, so their own height says
+        /// nothing. Centres again, so GoalThicknessScale doesn't count as a bigger net, and
+        /// measured from each other and from the goal, so a net that has only been moved
+        /// doesn't either.
         /// </summary>
         private static Vector2 MeasureSizeFactor(Transform goalRoot)
         {
             try
             {
-                Transform posts = goalRoot.Find("Goal Post Collider");
+                // The second is what older builds of the game called it.
+                Transform posts = goalRoot.Find("Colliders/Goal Post") ?? goalRoot.Find("Goal Post Collider");
                 if (posts == null) return Vector2.one;
 
                 var capsules = posts.GetComponents<CapsuleCollider>();
                 if (capsules == null || capsules.Length < 3) return Vector2.one;
 
-                float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue, maxY = float.MinValue;
+                float minX = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
                 foreach (var capsule in capsules)
                 {
                     if (capsule == null) continue;
                     Vector3 centre = capsule.transform.TransformPoint(capsule.center);
                     minX = Mathf.Min(minX, centre.x); maxX = Mathf.Max(maxX, centre.x);
-                    minY = Mathf.Min(minY, centre.y); maxY = Mathf.Max(maxY, centre.y);
+                    maxY = Mathf.Max(maxY, centre.y);
                 }
 
                 float postX = (maxX - minX) * 0.5f;
-                float barY = (maxY - minY) * 2f;
+                float barY = maxY - goalRoot.position.y;
                 return new Vector2(Enlarged(postX / VanillaPostX), Enlarged(barY / VanillaBarY));
             }
             catch { return Vector2.one; }
