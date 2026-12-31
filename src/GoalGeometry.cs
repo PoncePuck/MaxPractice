@@ -46,6 +46,20 @@ namespace MaxPractice
 
         private static Vector3 _red = new Vector3(0f, 0f, -VanillaGoalLineZ);
         private static Vector3 _blue = new Vector3(0f, 0f, VanillaGoalLineZ);
+
+        // A regulation net: from its middle to the axis of a post, and the ice to the axis of
+        // the bar. The goalie's own distances were measured on one this size.
+        private const float VanillaPostX = 0.915f;
+        private const float VanillaBarY = 1.22f;
+
+        // Under this much bigger than regulation a net counts as regulation: the goalie's
+        // margins cover it, and a measurement that is a little off must not move the numbers
+        // he was tuned with.
+        private const float MinEnlarged = 1.15f;
+        private const float MaxEnlarged = 4f;
+
+        private static Vector2 _redSize = Vector2.one;
+        private static Vector2 _blueSize = Vector2.one;
         private static float _nextRefresh;
 
         // Reused by Refresh so the 2 s poll allocates nothing.
@@ -73,6 +87,19 @@ namespace MaxPractice
         {
             Refresh();
             return team == PlayerTeam.Red ? _red : _blue;
+        }
+
+        /// <summary>
+        /// How much wider (x) and higher (y) than a regulation net a team's net is: 1 for a
+        /// regulation net, for a smaller one and for one that can't be measured, and
+        /// CompAdjust's GoalSizeScale for one that mod has enlarged. What the goalie knows
+        /// about the size of his net - where the posts are, what is still on net - is in
+        /// metres on a regulation one and grows by this.
+        /// </summary>
+        public static Vector2 SizeFactor(PlayerTeam team)
+        {
+            Refresh();
+            return team == PlayerTeam.Red ? _redSize : _blueSize;
         }
 
         /// <summary>
@@ -141,8 +168,8 @@ namespace MaxPractice
                     if (blue == null) blue = highest;
                 }
 
-                if (TryResolve(red, -1f, out Vector3 redLine)) _red = redLine;
-                if (TryResolve(blue, 1f, out Vector3 blueLine)) _blue = blueLine;
+                if (TryResolve(red, -1f, out Vector3 redLine)) { _red = redLine; _redSize = MeasureSizeFactor(red.transform); }
+                if (TryResolve(blue, 1f, out Vector3 blueLine)) { _blue = blueLine; _blueSize = MeasureSizeFactor(blue.transform); }
             }
             catch { }
         }
@@ -206,6 +233,44 @@ namespace MaxPractice
                 }
             }
             return found;
+        }
+
+        /// <summary>
+        /// From the same capsules: the two posts and the bar. The posts are the two furthest
+        /// apart, and the bar's centre is as far above theirs as theirs are above the ice.
+        /// Centres again, so GoalThicknessScale doesn't count as a bigger net, and measured
+        /// against each other, so a net that has only been moved doesn't either.
+        /// </summary>
+        private static Vector2 MeasureSizeFactor(Transform goalRoot)
+        {
+            try
+            {
+                Transform posts = goalRoot.Find("Goal Post Collider");
+                if (posts == null) return Vector2.one;
+
+                var capsules = posts.GetComponents<CapsuleCollider>();
+                if (capsules == null || capsules.Length < 3) return Vector2.one;
+
+                float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue, maxY = float.MinValue;
+                foreach (var capsule in capsules)
+                {
+                    if (capsule == null) continue;
+                    Vector3 centre = capsule.transform.TransformPoint(capsule.center);
+                    minX = Mathf.Min(minX, centre.x); maxX = Mathf.Max(maxX, centre.x);
+                    minY = Mathf.Min(minY, centre.y); maxY = Mathf.Max(maxY, centre.y);
+                }
+
+                float postX = (maxX - minX) * 0.5f;
+                float barY = (maxY - minY) * 2f;
+                return new Vector2(Enlarged(postX / VanillaPostX), Enlarged(barY / VanillaBarY));
+            }
+            catch { return Vector2.one; }
+        }
+
+        // Written so that NaN gives 1: every ordinary comparison with NaN is false.
+        private static float Enlarged(float factor)
+        {
+            return factor >= MinEnlarged && factor <= MaxEnlarged ? factor : 1f;
         }
     }
 }
