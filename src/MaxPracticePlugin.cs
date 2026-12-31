@@ -13,7 +13,7 @@ using MaxPractice;
 public class MaxPracticePlugin : IPuckPlugin
 {
     public static MaxPracticePlugin Instance { get; private set; }
-    private Harmony harmony;
+    internal Harmony harmony;
 
     // Track active practice sessions (steamId -> coroutine)
     public static Dictionary<ulong, Coroutine> ActiveShooterSessions = new Dictionary<ulong, Coroutine>();

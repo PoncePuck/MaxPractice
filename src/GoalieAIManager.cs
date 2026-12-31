@@ -265,7 +265,7 @@ namespace MaxPractice
             if (Time.time - fineAt < limit) return;
             if (Time.time - respawnedAt < RespawnSpacing) return;
 
-            respawnedAt = fineAt = Time.time;
+            respawnedAt = Time.time;
             Debug.Log($"[MaxPractice] {team} AI goalie {problem}. Putting a fresh one in the crease.");
             StartOver(team);
         }
@@ -308,6 +308,9 @@ namespace MaxPractice
             {
                 RestoreState(goalie, team);
                 var (pos, rot) = GetCreasePosition(team);
+                // The game only drops the old character when all of it is there: a body without its
+                // stick would be left standing next to the new one.
+                if (!goalie.IsCharacterSpawned) goalie.Server_DespawnCharacter();
                 goalie.Server_SpawnCharacter(pos, rot, PlayerRole.Goalie);   // drops the old character first
                 AttachAIComponent(goalie, team);
             }
@@ -464,6 +467,10 @@ namespace MaxPractice
         private static void AttachAIComponent(Player player, PlayerTeam team)
         {
             bool isRed = team == PlayerTeam.Red;
+
+            // A new one starts with a clean record. It used to inherit how long the one before it
+            // had been in trouble, and was replaced again before it could start.
+            if (isRed) redFineAt = Time.time; else blueFineAt = Time.time;
 
             GoalieAI existing = isRed ? redAIComponent : blueAIComponent;
             if (existing != null)

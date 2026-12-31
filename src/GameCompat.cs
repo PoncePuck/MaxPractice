@@ -251,6 +251,7 @@ namespace MaxPractice
             var nm = NetworkManager.Singleton;
             if (nm == null || !nm.IsServer) return null;
 
+            SkipCompTweaks_Skating.Apply();
             Player spawned = null;
 
             // The game mode announces every PlayerSpawned in chat. Trigger is synchronous,
@@ -622,11 +623,7 @@ namespace MaxPractice
             {
                 rb.position = position;
                 rb.rotation = rotation;
-                if (!rb.isKinematic)
-                {
-                    rb.linearVelocity = Vector3.zero;
-                    rb.angularVelocity = Vector3.zero;
-                }
+                Settle(rb);
             }
 
             Stick stick = body.Player != null ? body.Player.Stick : null;
@@ -637,11 +634,7 @@ namespace MaxPractice
             {
                 stickRb.position = position;
                 stickRb.rotation = rotation;
-                if (!stickRb.isKinematic)
-                {
-                    stickRb.linearVelocity = Vector3.zero;
-                    stickRb.angularVelocity = Vector3.zero;
-                }
+                Settle(stickRb);
             }
 
             ResolveMembers();
@@ -651,6 +644,20 @@ namespace MaxPractice
                 (_bladePidField?.GetValue(stick) as Vector3PIDController)?.Reset();
             }
             catch { }
+        }
+
+        /// <summary>
+        /// Stop a rigidbody dead, including the pushes already queued for this physics tick.
+        /// Those survive a velocity reset: a stick that had just been pulled at a body far away
+        /// shot off after the teleport that brought the two back together.
+        /// </summary>
+        private static void Settle(Rigidbody rb)
+        {
+            if (rb.isKinematic) return;
+            rb.linearVelocity = Vector3.zero;
+            rb.angularVelocity = Vector3.zero;
+            rb.Sleep();     // drops the queued forces
+            rb.WakeUp();
         }
     }
 }

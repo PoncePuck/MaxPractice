@@ -384,17 +384,16 @@ Puck sends every networked position as a 16-bit value scaled by 655, so a coordi
 
 `/dummy`-style commands spawn a goalie that:
 
-- **Tracks the puck** with stick and body (butterfly / standing modes depending on distance). It plays the angle on a puck somebody is carrying
-- **Reads shots** — about a quarter of a second after the puck is let go it knows where the shot will pass and moves onto that path, instead of only following the puck. A low shot that is coming into its pads anyway it leaves alone
-- **Intercepts long shots** with a held stick instead of always sweeping
+- **Plays the angle** — it stands between the puck and the middle of the net, about 1.25 m out, and moves with a puck somebody is carrying: on its skates while the puck is far away, down in the butterfly once it is within 8 m
+- **Reads shots** — about a quarter of a second after the puck is let go it knows where the shot will pass and puts its blade there. It dashes over if the shot would get past its pads, and gets up for a high one. How long it needs is `ShotReadTime` in `src/GoalieAI.cs`, the one number to change for an easier or a harder goalie
 - **Sweeps when dangerous** — only flails the stick when an opposing player is within range (or always in warmup, where sweeping is the desired save-practice behavior)
 - **Attempts outlet passes** to a teammate when the puck is under control and safe
-- **Turns its head to watch pucks behind the net** (body keeps facing the rink), cheats slightly toward the puck's side, and points the stick that way too
+- **Guards the post** while the puck is behind the net: close to the line on the puck's side, head and stick turned to it, and down when it could come round in a moment
 - **Reacts to goals** — sad reaction for the scored-on goalie (look down/up, butterfly drop, 40% chance to dramatically flop), excited celebration for the scoring goalie (50/50 between stick-wave-and-jump or spin-in-place-and-jump)
 - **Longer win/loss reactions** at GameOver based on the final score (10s instead of 4s)
 - **Idle fidgets** when there's nothing to do (6 different behaviors that cycle)
 - **Intermission celebration behaviors** (7 different — skate around, spin, fall over, dash spam, victory wiggles, stick windmill, butterfly spam), which end with the intermission whether a faceoff or a shootout follows
-- **Always comes back** — knocked over, it gets up the way a player does. One that can't, or that loses its body, is thrown out of the rink or gets benched by another mod, is replaced in its crease within ten seconds
+- **Always comes back** — pushed out of its crease, it skates home before it looks at the puck again. Knocked over, it gets up the way a player does. One that can't, or that loses its body, is thrown out of the rink or gets benched by another mod, is replaced in its crease within ten seconds
 
 ### Vote-driven AI goalies
 
@@ -536,7 +535,7 @@ Plain `libs/` only contains a few non-game packages (SocketIO, Unity addons). Do
 
 The practice-sheet approach — cloning the level's rink templates, redrawing static-batched geometry through `Graphics.DrawMesh` submesh slices, and re-encoding positions against a chunk grid to survive the 16-bit position sync — was worked out first in [Puck-MultiSheet](https://github.com/Dalfan4Puck/Puck-MultiSheet) and [PuckLargeLevel](https://github.com/Jake-Porter/PuckLargeLevel). MaxPractice's implementation is its own, but the problems and their shapes came from reading those. Neither repo carries a licence file, so nothing was copied verbatim.
 
-The goalie AI was adapted from the [ToastersRinkSuite](https://github.com/) reference implementation. Behavior structure (butterfly/standing decision tree, idle fidgets, intermission behaviors, dash overshoot braking, look-RPC replication via `NetworkUtils.CompressFloatToShort`) is ported 1:1 with API adaptations for the current build and MaxPractice integration. Reading where a shot is going is MaxPractice's own.
+The goalie AI was adapted from the [ToastersRinkSuite](https://github.com/) reference implementation. What it does around the play (idle fidgets, goal reactions, intermission behaviors, look-RPC replication via `NetworkUtils.CompressFloatToShort`) is ported 1:1 with API adaptations for the current build and MaxPractice integration. How it plays the puck is MaxPractice's own.
 
 ## Support
 
