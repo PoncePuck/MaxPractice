@@ -38,7 +38,7 @@ namespace MaxPractice
         /// Bump on every Workshop upload. The number only has to increase - the server
         /// compares it against its own, so what it counts is unimportant.
         /// </summary>
-        internal const int Build = 2;
+        internal const int Build = 3;
 
         private const string MessageName = "MaxPractice/ClientVersion";
 
